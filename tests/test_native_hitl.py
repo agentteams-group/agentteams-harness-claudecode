@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -16,7 +17,7 @@ from turn import run_turn
 
 
 class NativeHitlTests(unittest.TestCase):
-    def native(self, name, fields, approve=True, control=None, thinking=None, task=False, verify_supplement=False, retained_context=None):
+    def native(self, name, fields, approve=True, control=None, thinking=None, task=False, verify_supplement=False, retained_context=None, save=None):
         with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Wire) as http:
             threading.Thread(target=http.serve_forever, daemon=True).start()
             self.addCleanup(http.shutdown)
@@ -58,7 +59,7 @@ class NativeHitlTests(unittest.TestCase):
                    "AGENTTEAMS_HITL_TIMEOUT_SECONDS": "5"}
             with patch.dict(os.environ, env, clear=True):
                 self.last_data = {"events": {}}
-                interaction = MatrixTurn(matrix, record, event, self.last_data, Mock())
+                interaction = MatrixTurn(matrix, record, event, self.last_data, save or Mock())
                 if verify_supplement:
                     confirm = interaction.confirm_inputs
                     def confirm_task_input(message):
@@ -124,6 +125,26 @@ class NativeHitlTests(unittest.TestCase):
         self.assertEqual(answer[1], "second-ok")
         self.assertIn("second-turn", history)
         self.assertEqual(self.last_data["steers"]["$supplement"]["status"], "consumed")
+
+    def test_real_native_task_approval_storage_failure_settles_without_running_bash(self):
+        def save():
+            if self.last_data.get("interaction_pending"):
+                raise subprocess.CalledProcessError(1, ["mc", "cp"])
+
+        with patch("turn.Recovery") as factory, patch("turn.persist_terminal") as persist:
+            recovery = factory.return_value
+            recovery.begin_tools.return_value = "tools:permission"
+            recovery.finish_tools.return_value = {"execution": {}}
+            _, sent, history, exists = self.native("Bash", {"command": "printf denied > approved.txt"},
+                                                   task=True, save=save)
+        self.assertFalse(exists)
+        self.assertTrue("Human approval could not be requested" in history, "Claude did not receive the denied tool result")
+        self.assertFalse(any("org.agentteams.approval" in message for message in sent))
+        recovery.finish_tools.assert_called_once()
+        receipt = recovery.finish_tools.call_args.args[2][0]
+        self.assertEqual((receipt["status"], receipt["effect"], receipt["error_code"]),
+                         ("error", "none", "permission_denied"))
+        persist.assert_called_once()
 
     def test_real_native_task_steer_proves_persisted_queued_input(self):
         with patch('worker_matrix_state.WorkerMatrix') as matrix, \
