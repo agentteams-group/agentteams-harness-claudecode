@@ -336,7 +336,15 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
             policy = mcp_approval(record, server) if server else mode
             if name != "AskUserQuestion" and policy == "allow":
                 return PermissionResultAllow(updated_input=fields)
-            result = False if interaction is None else await interaction.permission(name, fields, context.tool_use_id)
+            denial = "Human approval was unavailable, rejected, or expired"
+            try:
+                result = False if interaction is None else await interaction.permission(name, fields, context.tool_use_id)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                # The callback has not authorized this call, even if the
+                # approval card or its journal could not be saved.
+                span.add_event("tool_approval.unavailable", {"error.type": type(error).__name__})
+                result = False
+                denial = "Human approval could not be requested. The tool was not run."
             if result is False:
                 key = context.tool_use_id
                 if key in operations:
@@ -353,7 +361,7 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                 if tool_span:
                     tool_span.set_status(trace.StatusCode.ERROR)
                     tool_span.end()
-                return PermissionResultDeny(message="Human approval was unavailable, rejected, or expired")
+                return PermissionResultDeny(message=denial)
             return PermissionResultAllow(updated_input=result if isinstance(result, dict) else fields)
 
         allowed_mcp = ["mcp__teamharness__task"] if decision or task.get("execution") else ["mcp__teamharness__*"]
