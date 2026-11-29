@@ -358,6 +358,8 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
             allowed_tools=[name for name in tools if name != "AskUserQuestion"
                            and (name != "Bash" or os.getenv("AGENTTEAMS_YOLO") == "1")] + allowed_mcp,
             permission_mode="default", can_use_tool=permission, include_partial_messages=True,
+            # Browser MCP screenshots can exceed the SDK's default 1 MiB JSON frame limit.
+            max_buffer_size=8 * 1024 * 1024,
             system_prompt={"type": "preset", "preset": "claude_code", "append": instructions, "snapshot": False},
             setting_sources=[], plugins=[{"type": "local", "path": directory}],
             mcp_servers=servers, strict_mcp_config=True,

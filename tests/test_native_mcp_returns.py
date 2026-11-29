@@ -1,18 +1,38 @@
 """Real bundled CLI and HTTP MCP server: preserve actual remote terminal receipts."""
 import asyncio
+from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import socket
 from pathlib import Path
+from random import Random
+import struct
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import zlib
 
 from test_member import ROOT, Wire
 from turn import run_turn, UnverifiedToolEffect
 from task_recovery import RecoveryUnavailable
+
+
+def large_screenshot():
+    # Deterministic pixels make a valid PNG large enough to exercise the native pipe.
+    width, height = 192, 800
+    pixels = Random(7).randbytes(width * height * 3)
+    rows = b"".join(b"\0" + pixels[i:i + width * 3] for i in range(0, len(pixels), width * 3))
+
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    png = bytes.fromhex("89504e470d0a1a0a")
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    return b64encode(png).decode("ascii")
 
 
 class MCP(BaseHTTPRequestHandler):
@@ -54,6 +74,8 @@ class MCP(BaseHTTPRequestHandler):
             if outcome == 'disconnect':
                 self.connection.shutdown(socket.SHUT_RDWR); self.connection.close(); return
             result = {'isError': True, 'content': [{'type': 'text', 'text': 'A partial change failed'}]}
+            if outcome == 'large_image':
+                result = {'content': [{'type': 'image', 'data': large_screenshot(), 'mimeType': 'image/png'}]}
             if outcome in {'success', 'idempotent'} or (outcome == 'alternative' and message['params']['name'] == 'alternative'):
                 result = {'content': [{'type': 'text', 'text': 'Requested state achieved'}],
                           'structuredContent': {'ok': True, 'idempotent_hit': outcome == 'idempotent'}}
@@ -74,6 +96,9 @@ class MCP(BaseHTTPRequestHandler):
 class MCPReceiptTests(unittest.TestCase):
     def test_successful_remote_return_is_not_retried(self):
         self.check('success')
+
+    def test_large_remote_screenshot_reaches_the_model_and_commits_the_receipt(self):
+        self.check('large_image')
 
     def test_successful_idempotent_match_is_not_a_failure_or_retried(self):
         self.check('idempotent')
@@ -151,7 +176,7 @@ class MCPReceiptTests(unittest.TestCase):
                 servers=original_servers(*args, **kwargs)
                 servers['fixture']['headers']={'Authorization':'Bearer fixture-mcp-private'}
                 return servers
-            seen, cached = [], []
+            seen, cached, harness_options = [], [], []
             def remember(ref, call, execution):
                 logs=list((root/'.claude/projects').glob('*/'+ref+'.jsonl'))
                 if len(logs)!=1:return False
@@ -164,6 +189,7 @@ class MCPReceiptTests(unittest.TestCase):
                 if cache_failure:raise RecoveryUnavailable('native cache storage unavailable')
                 return True
             def client(*, options):
+                harness_options.append(options)
                 for event in ['PostToolUse', 'PostToolUseFailure']:
                     original = options.hooks[event][0].hooks[0]
                     async def observe(data, *args, original=original):
@@ -188,7 +214,8 @@ class MCPReceiptTests(unittest.TestCase):
                 else:
                     _, answer=run()
                     self.assertEqual(answer,'first-ok')
-            print('Native fixture return:', json.dumps({'outcome':os.environ.get('MCP_FIXTURE_OUTCOME'),'calls':mcp.calls,'hooks':seen}), flush=True)
+            if outcome != 'large_image':
+                print('Native fixture return:', json.dumps({'outcome':os.environ.get('MCP_FIXTURE_OUTCOME'),'calls':mcp.calls,'hooks':seen}), flush=True)
             self.assertNotIn('fixture-mcp-private',json.dumps(model.requests))
             if denied:
                 self.assertEqual(mcp.calls,0)
@@ -220,6 +247,42 @@ class MCPReceiptTests(unittest.TestCase):
                 self.assertNotEqual(receipt.get('status'), 'error')
                 self.assertEqual(receipt['content']['result']['structuredContent'],
                                  {'ok': True, 'idempotent_hit': outcome == 'idempotent'})
+            elif outcome == 'large_image':
+                image, = receipt['content']['result']['content']
+                self.assertEqual(image['mimeType'], 'image/png')
+                self.assertLess(len(image['data']), 1024 * 1024)
+                self.assertEqual(len(model.requests), 2)
+
+                async def parse_cli_output():
+                    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+                    # The native CLI includes the same screenshot in both tool result fields.
+                    image_block = {"type": "image", "source": {
+                        "type": "base64", "media_type": image["mimeType"], "data": image["data"],
+                    }}
+                    payload = {
+                        "type": "user",
+                        "message": {"content": [{"type": "tool_result",
+                                                 "tool_use_id": receipt["id"], "content": [image_block]}]},
+                        "toolUseResult": [image_block],
+                    }
+                    line = json.dumps(payload) + "\n"
+                    self.assertGreater(len(line), 1024 * 1024)
+
+                    async def stdout():
+                        for offset in range(0, len(line), 65536):
+                            yield line[offset:offset + 65536]
+
+                    transport = SubprocessCLITransport(prompt="", options=harness_options[0])
+                    transport._process = SimpleNamespace(returncode=0)
+                    transport._stdout_stream = stdout()
+                    stream = transport.read_messages()
+                    try:
+                        self.assertEqual(await anext(stream), payload)
+                    finally:
+                        await stream.aclose()
+
+                asyncio.run(parse_cli_output())
             else:
                 self.assertEqual(receipt['status'], 'error')
             self.assertNotIn('effect', receipt)
