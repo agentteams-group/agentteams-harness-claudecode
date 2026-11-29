@@ -67,7 +67,10 @@ async def observed_servers(servers, reserve, returned, project=None):
                 message = None
             if isinstance(message, dict) and message.get('method') == 'tools/call':
                 params = message.get('params') or {}
-                binding = reserve(name, params.get('name'), params.get('arguments') or {})
+                try:
+                    binding = reserve(name, params.get('name'), params.get('arguments') or {})
+                except ValueError as error:
+                    return Response(str(error), status_code=400, media_type='text/plain')
                 if binding is not None:
                     pending[name, session, json.dumps(message['id'])] = binding
             headers = {key: value for key, value in request.headers.items() if key.lower() not in _HOP_HEADERS}

@@ -180,6 +180,7 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
         tool_settled = asyncio.Event()
         tool_settled.set()
         remote_calls, remote_returns, remote_sessions = {}, {}, {}
+        remote_dispatched = set()
         tool_spans = {}
         confirmed = None
 
@@ -205,7 +206,9 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                        if key in operations and call == (server, name, arguments)]
             if len(matches) != 1:
                 raise ValueError('MCP request does not match its admitted native call')
-            return matches[0]
+            key = matches[0]
+            remote_dispatched.add(key)
+            return key
 
         async def project_remote(response):
             return await asyncio.to_thread(compact_result, response, context["scratchDirectory"])
@@ -253,9 +256,12 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                     remote = remote_name(name)
                     if name in {"Read", "Glob", "Grep", "Write", "Edit", "Bash"} or remote:
                         key = data.get("tool_use_id") or call_id
+                        pre_effect_errors = ["permission_denied"]
+                        if remote:
+                            pre_effect_errors.append("mcp_not_dispatched")
                         operation = begin_tools([{"id": key, "name": name, "arguments": fields,
-                                                                   "read_only": name in {"Read", "Glob", "Grep"},
-                                                                   "pre_effect_error_codes": ["permission_denied"]}])
+                                                 "read_only": name in {"Read", "Glob", "Grep"},
+                                                 "pre_effect_error_codes": pre_effect_errors}])
                         operations[key] = operation
                         tool_settled.clear()
                         if remote:
@@ -306,7 +312,11 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                 incomplete_bash = name == "Bash" and not failed_local and (not isinstance(response, dict)
                     or response.get("interrupted") is not False or response.get("backgroundTaskId")
                     or response.get("background_task_id"))
-                if incomplete_bash or (not success and name not in {"Read", "Glob", "Grep"} and not failed_local):
+                # Only a failed call that never crossed the HTTP proxy can be
+                # settled with no effect. A lost upstream response stays unknown.
+                not_dispatched = not success and key in remote_calls and key not in remote_dispatched
+                if incomplete_bash or (not success and name not in {"Read", "Glob", "Grep"}
+                                       and not failed_local and not not_dispatched):
                     if interaction:
                         await interaction.tool(key, name, data.get("tool_input") or {}, "failed",
                             data.get("error") or "命令尚无可核验的结束结果。")
@@ -325,8 +335,10 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                     result['content'] = {'input': data.get('tool_input'), 'response': response if success else data.get('error')}
                 if not success:
                     result["status"] = "error"
-                    if name in {"Read", "Glob", "Grep"}:
+                    if name in {"Read", "Glob", "Grep"} or not_dispatched:
                         result["effect"] = "none"
+                    if not_dispatched:
+                        result["error_code"] = "mcp_not_dispatched"
                 try:
                     if not matrix:
                         persist_terminal(identity, operations[key], result, artifacts, files=files)
