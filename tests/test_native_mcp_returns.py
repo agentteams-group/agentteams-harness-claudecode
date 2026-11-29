@@ -9,12 +9,13 @@ import socket
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 from test_member import ROOT, Wire
 from turn import run_turn, UnverifiedToolEffect
-from task_recovery import RecoveryUnavailable
+from task_recovery import RecoveryConflict, RecoveryUnavailable
 
 FILE_BYTES = b"x" * 453315
 FILE_DATA = b64encode(FILE_BYTES).decode("ascii")
@@ -47,6 +48,8 @@ class MCP(BaseHTTPRequestHandler):
                       'serverInfo': {'name': 'receipt-fixture', 'version': '1'}}
         elif method == 'tools/list':
             result = {'tools': [{'name': 'record', 'description': 'Fixture operation', 'inputSchema': {'type': 'object'}}]}
+            if os.environ.get('MCP_FIXTURE_OUTCOME') == 'parallel':
+                result['tools'][0]['annotations'] = {'readOnlyHint': True}
             if os.environ.get('MCP_FIXTURE_OUTCOME') == 'alternative':
                 result['tools'].append({'name':'alternative', 'description':'Another available approach', 'inputSchema':{'type':'object'}})
         elif method == 'tools/call':
@@ -62,7 +65,9 @@ class MCP(BaseHTTPRequestHandler):
             result = {'isError': True, 'content': [{'type': 'text', 'text': 'A partial change failed'}]}
             if outcome in LARGE_RESULTS:
                 result = {'content': [{'type': 'image', 'mimeType': 'image/png', 'data': FILE_DATA}]}
-            if outcome in {'success', 'idempotent'} or (outcome == 'alternative' and message['params']['name'] == 'alternative'):
+            if outcome == 'parallel':
+                time.sleep(0.9)
+            if outcome in {'success', 'idempotent', 'parallel'} or (outcome == 'alternative' and message['params']['name'] == 'alternative'):
                 result = {'content': [{'type': 'text', 'text': 'Requested state achieved'}],
                           'structuredContent': {'ok': True, 'idempotent_hit': outcome == 'idempotent'}}
         else:
@@ -80,6 +85,9 @@ class MCP(BaseHTTPRequestHandler):
 
 
 class MCPReceiptTests(unittest.TestCase):
+    def test_same_turn_tool_calls_wait_for_the_owned_receipt(self):
+        self.check('parallel')
+
     def test_successful_remote_return_is_not_retried(self):
         self.check('success')
 
@@ -149,6 +157,30 @@ class MCPReceiptTests(unittest.TestCase):
             mcp.pending=threading.Event();mcp.pending_id=None
             root = Path(tmp); recovery = Mock(); recovery.begin_tools.return_value = 'tools:remote'
             recovery.finish_tools.return_value = {'execution': {}}
+            if outcome == 'parallel':
+                model.parallel_tool_input = {"page": 2}
+                outstanding = None
+
+                def current(*_):
+                    if outstanding:
+                        raise RecoveryConflict("Native unconfirmed operation requires verification before normal admission")
+
+                def begin(identity, calls):
+                    nonlocal outstanding
+                    current(identity)
+                    outstanding = calls[0]["id"]
+                    return outstanding
+
+                def finish(_identity, operation, results, **_):
+                    nonlocal outstanding
+                    self.assertEqual(operation, outstanding)
+                    self.assertEqual([outstanding], [result["id"] for result in results])
+                    outstanding = None
+                    return {"execution": {}}
+
+                recovery.tools_current.side_effect = current
+                recovery.begin_tools.side_effect = begin
+                recovery.finish_tools.side_effect = finish
             if receipt_outage:recovery.finish_tools.side_effect=RecoveryUnavailable('receipt commit unavailable')
             matrix=Mock()
             matrix.message_begin_tools=recovery.begin_tools
@@ -186,7 +218,22 @@ class MCPReceiptTests(unittest.TestCase):
                         seen.append(data)
                         return await original(data, *args)
                     options.hooks[event][0].hooks[0] = observe
-                return actual_client(options=options)
+                sdk = actual_client(options=options)
+                query = sdk.query
+
+                async def query_after_fixture_discovery(*args, **kwargs):
+                    async with asyncio.timeout(30):
+                        while True:
+                            status = await sdk.get_mcp_status()
+                            if any(server["name"] == "fixture" and server["status"] == "connected"
+                                   and any(tool["name"] == "record" for tool in server.get("tools", []))
+                                   for server in status["mcpServers"]):
+                                break
+                            await asyncio.sleep(0.05)
+                    return await query(*args, **kwargs)
+
+                sdk.query = query_after_fixture_discovery
+                return sdk
             with patch.dict(os.environ, {'HOME': tmp, 'CLAUDE_CONFIG_DIR': str(root / '.claude'),
                     'MCP_TIMEOUT':'30000', 'MCP_TOOL_TIMEOUT':'3000', 'MCP_FIXTURE_OUTCOME':outcome, 'AGENTTEAMS_YOLO': '1', 'AGENTTEAMS_PLUGIN_DIR': str(ROOT / 'plugins/teamharness')}, clear=True), \
                     patch('turn.Recovery', return_value=recovery), patch('turn.persist_terminal') as persist, \
@@ -211,6 +258,11 @@ class MCPReceiptTests(unittest.TestCase):
                 self.assertEqual(mcp.calls,0)
                 recovery.finish_tools.assert_called_once()
                 self.assertEqual(recovery.finish_tools.call_args.args[2][0]['effect'],'none')
+                return
+            if outcome == 'parallel':
+                self.assertEqual(mcp.calls, 2)
+                self.assertEqual(recovery.finish_tools.call_count, 2)
+                self.assertEqual(len(model.requests), 2)
                 return
             if outcome == 'alternative':
                 self.assertEqual(mcp.calls, 4)

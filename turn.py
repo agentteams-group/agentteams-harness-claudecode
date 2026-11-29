@@ -138,8 +138,6 @@ def file_allowed(tool, fields, workspace, skills, context):
 
 
 async def run_turn(record, provider, workspace, prompt, session, task, bundle, *, on_effect=None, on_checkpoint=None, interaction=None, message_identity=None):
-    from runtime_control import approval_mode
-    mode = approval_mode(record)
     model = provider["models"][0]["id"]
     if (record["desired"].get("agentPackage") or {}).get("ref"):
         raise ValueError("Claude Code does not support AgentSpec packages")
@@ -179,6 +177,8 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                 return matrix.message_finish_tools(identity, operation, [result])
             return recovery.finish_tools(identity, operation, [result], artifacts=artifacts)
         operations = {}
+        tool_settled = asyncio.Event()
+        tool_settled.set()
         remote_calls, remote_returns, remote_sessions = {}, {}, {}
         tool_spans = {}
         confirmed = None
@@ -226,12 +226,18 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                 if remote_sessions.get(key):
                     confirmed = (remote_sessions[key], key, saved["execution"])
                 del operations[key]
+            finally:
+                tool_settled.set()
 
         async def before_tool(data, call_id, _context):
             nonlocal confirmed
             name = data["tool_name"]
             fields = data.get("tool_input") or {}
             try:
+                # Parallel SDK hooks may arrive while this turn owns a tool.
+                # Wait for its receipt before checking durable admission again.
+                while not tool_settled.is_set():
+                    await tool_settled.wait()
                 remember_confirmed()
                 if interaction and interaction.stopped:
                     raise ValueError("This execution has stopped")
@@ -251,6 +257,7 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                                                                    "read_only": name in {"Read", "Glob", "Grep"},
                                                                    "pre_effect_error_codes": ["permission_denied"]}])
                         operations[key] = operation
+                        tool_settled.clear()
                         if remote:
                             remote_calls[key] = (*remote, fields)
                             remote_sessions[key] = data.get("session_id")
@@ -304,6 +311,7 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                         await interaction.tool(key, name, data.get("tool_input") or {}, "failed",
                             data.get("error") or "命令尚无可核验的结束结果。")
                     task["_unverified_tool"] = name
+                    tool_settled.set()
                     await client.interrupt()
                     return {"continue_": False, "stopReason": "Task tool effect requires verification"}
                 artifacts = []
@@ -319,9 +327,12 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                     result["status"] = "error"
                     if name in {"Read", "Glob", "Grep"}:
                         result["effect"] = "none"
-                if not matrix:
-                    persist_terminal(identity, operations[key], result, artifacts, files=files)
-                saved = finish_tool(operations[key], result, artifacts)
+                try:
+                    if not matrix:
+                        persist_terminal(identity, operations[key], result, artifacts, files=files)
+                    saved = finish_tool(operations[key], result, artifacts)
+                finally:
+                    tool_settled.set()
                 if data.get("session_id"):
                     confirmed = (data["session_id"], key, saved["execution"])
                 del operations[key]
@@ -331,9 +342,9 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
             return {}
 
         async def permission(name, fields, context):
-            from runtime_control import mcp_approval
+            from runtime_control import approval_mode, mcp_approval
             server = next((key for key in servers if key != "teamharness" and name.startswith("mcp__" + key + "__")), None)
-            policy = mcp_approval(record, server) if server else mode
+            policy = mcp_approval(record, server) if server else approval_mode(record)
             if name != "AskUserQuestion" and policy == "allow":
                 return PermissionResultAllow(updated_input=fields)
             denial = "Human approval was unavailable, rejected, or expired"
@@ -353,9 +364,12 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                     # not an interrupted shell whose effects are unknown.
                     receipt = {"id": key, "status": "error", "effect": "none", "error_code": "permission_denied",
                                "content": {"permission_decision": "deny"}}
-                    if not matrix:
-                        persist_terminal(identity, operations[key], receipt, [])
-                    finish_tool(operations[key], receipt)
+                    try:
+                        if not matrix:
+                            persist_terminal(identity, operations[key], receipt, [])
+                        finish_tool(operations[key], receipt)
+                    finally:
+                        tool_settled.set()
                     del operations[key]
                 tool_span = tool_spans.pop(key, None)
                 if tool_span:
