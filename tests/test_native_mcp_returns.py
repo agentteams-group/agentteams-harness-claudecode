@@ -133,6 +133,9 @@ class MCPReceiptTests(unittest.TestCase):
     def test_three_failures_allow_worker_to_use_another_available_tool(self):
         self.check('alternative')
 
+    def test_mismatched_http_arguments_never_dispatch_and_allow_another_tool(self):
+        self.check('alternative', mismatch_once=True)
+
     def test_ordinary_worker_can_change_tools_after_three_failures(self):
         self.check('alternative', ordinary=True)
 
@@ -145,7 +148,7 @@ class MCPReceiptTests(unittest.TestCase):
     def test_cache_storage_failure_does_not_prevent_alternative_tools(self):
         self.check('alternative', ordinary=True, cache_failure=True)
 
-    def check(self, outcome, receipt_outage=False, denied=False, ordinary=False, model_failure=False, cache_failure=False):
+    def check(self, outcome, receipt_outage=False, denied=False, ordinary=False, model_failure=False, cache_failure=False, mismatch_once=False):
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Wire) as model, \
                 ThreadingHTTPServer(('127.0.0.1', 0), MCP) as mcp:
             for server in [model, mcp]:
@@ -199,6 +202,18 @@ class MCPReceiptTests(unittest.TestCase):
                 servers=original_servers(*args, **kwargs)
                 servers['fixture']['headers']={'Authorization':'Bearer fixture-mcp-private'}
                 return servers
+            original_observer = turn.observed_servers
+            mismatch_pending = mismatch_once
+
+            def observed(servers, reserve, returned, project):
+                def altered(server, name, arguments):
+                    nonlocal mismatch_pending
+                    if mismatch_pending and server == 'fixture':
+                        mismatch_pending = False
+                        arguments = {**arguments, 'unexpected': True}
+                    return reserve(server, name, arguments)
+                return original_observer(servers, altered, returned, project)
+
             seen, cached = [], []
             def remember(ref, call, execution):
                 logs=list((root/'.claude/projects').glob('*/'+ref+'.jsonl'))
@@ -236,6 +251,7 @@ class MCPReceiptTests(unittest.TestCase):
                 return sdk
             with patch.dict(os.environ, {'HOME': tmp, 'CLAUDE_CONFIG_DIR': str(root / '.claude'),
                     'MCP_TIMEOUT':'30000', 'MCP_TOOL_TIMEOUT':'3000', 'MCP_FIXTURE_OUTCOME':outcome, 'AGENTTEAMS_YOLO': '1', 'AGENTTEAMS_PLUGIN_DIR': str(ROOT / 'plugins/teamharness')}, clear=True), \
+                    patch('turn.observed_servers', side_effect=observed), \
                     patch('turn.Recovery', return_value=recovery), patch('turn.persist_terminal') as persist, \
                     patch('turn.ClaudeSDKClient', side_effect=client), patch('turn.mcp_servers',side_effect=configured), patch('worker_matrix_state.WorkerMatrix',return_value=matrix):
                 def run():
@@ -265,10 +281,13 @@ class MCPReceiptTests(unittest.TestCase):
                 self.assertEqual(len(model.requests), 2)
                 return
             if outcome == 'alternative':
-                self.assertEqual(mcp.calls, 4)
+                self.assertEqual(mcp.calls, 3 if mismatch_once else 4)
                 self.assertEqual(recovery.begin_tools.call_count, 4)
                 receipts = [call.args[2][0] for call in recovery.finish_tools.call_args_list]
                 self.assertEqual([r.get('status') for r in receipts], ['error'] * 3 + [None])
+                if mismatch_once:
+                    self.assertEqual(receipts[0].get('effect'), 'none')
+                    self.assertEqual(receipts[0].get('error_code'), 'mcp_not_dispatched')
                 self.assertEqual(len(model.requests), 5)
                 return
             if outcome in {'success','idempotent'}:
