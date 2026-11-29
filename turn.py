@@ -23,6 +23,7 @@ from agentteams_skill_warnings import check_skill, report_warnings
 from interaction import TurnStopped
 from responses_compat import model_endpoint
 from mcp_transport import observed_servers
+from mcp_local_files import compact_result
 
 
 class UnverifiedToolEffect(RuntimeError):
@@ -206,6 +207,9 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                 raise ValueError('MCP request does not match its admitted native call')
             return matches[0]
 
+        async def project_remote(response):
+            return await asyncio.to_thread(compact_result, response, context["scratchDirectory"])
+
         async def returned_remote(key, response):
             nonlocal confirmed
             remote_returns[key] = response
@@ -371,7 +375,8 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                  **({"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"} if identity else {})},
         )
         try:
-            async with model_endpoint(provider) as base_url, observed_servers(servers, reserve_remote, returned_remote) as observed:
+            projection = project_remote if recovery and task.get("execution") and context.get("scratchDirectory") else None
+            async with model_endpoint(provider) as base_url, observed_servers(servers, reserve_remote, returned_remote, projection) as observed:
                 options.env["ANTHROPIC_BASE_URL"] = base_url
                 options.mcp_servers = observed
                 async with ClaudeSDKClient(options=options) as client:

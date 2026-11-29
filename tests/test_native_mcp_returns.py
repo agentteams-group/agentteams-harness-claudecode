@@ -1,5 +1,7 @@
 """Real bundled CLI and HTTP MCP server: preserve actual remote terminal receipts."""
 import asyncio
+from base64 import b64encode
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -13,6 +15,10 @@ from unittest.mock import Mock, patch
 from test_member import ROOT, Wire
 from turn import run_turn, UnverifiedToolEffect
 from task_recovery import RecoveryUnavailable
+
+FILE_BYTES = b"x" * 453315
+FILE_DATA = b64encode(FILE_BYTES).decode("ascii")
+LARGE_RESULTS = {"large_file_json", "large_file_sse"}
 
 
 class MCP(BaseHTTPRequestHandler):
@@ -54,6 +60,8 @@ class MCP(BaseHTTPRequestHandler):
             if outcome == 'disconnect':
                 self.connection.shutdown(socket.SHUT_RDWR); self.connection.close(); return
             result = {'isError': True, 'content': [{'type': 'text', 'text': 'A partial change failed'}]}
+            if outcome in LARGE_RESULTS:
+                result = {'content': [{'type': 'image', 'mimeType': 'image/png', 'data': FILE_DATA}]}
             if outcome in {'success', 'idempotent'} or (outcome == 'alternative' and message['params']['name'] == 'alternative'):
                 result = {'content': [{'type': 'text', 'text': 'Requested state achieved'}],
                           'structuredContent': {'ok': True, 'idempotent_hit': outcome == 'idempotent'}}
@@ -62,7 +70,7 @@ class MCP(BaseHTTPRequestHandler):
         reply={'jsonrpc':'2.0','id':message['id'],'result':result}
         if method == 'tools/call' and os.environ.get('MCP_FIXTURE_OUTCOME') == 'rpc_error':
             reply={'jsonrpc':'2.0','id':message['id'],'error':{'code':-32602,'message':'Invalid fixture arguments'}}
-        if method == 'tools/call' and os.environ.get('MCP_FIXTURE_OUTCOME') == 'sse_error':
+        if method == 'tools/call' and os.environ.get('MCP_FIXTURE_OUTCOME') in {'sse_error', 'large_file_sse'}:
             body=b': heartbeat\r\nevent: message\r\ndata:'+json.dumps(reply,ensure_ascii=False).encode()+b'\r\n\r\n'
             self.send_response(200);self.send_header('Content-Type','text/event-stream');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
         body = json.dumps(reply).encode()
@@ -74,6 +82,12 @@ class MCP(BaseHTTPRequestHandler):
 class MCPReceiptTests(unittest.TestCase):
     def test_successful_remote_return_is_not_retried(self):
         self.check('success')
+
+    def test_large_image_uses_the_local_file_reference_in_native_json(self):
+        self.check('large_file_json')
+
+    def test_large_image_uses_the_local_file_reference_in_native_sse(self):
+        self.check('large_file_sse')
 
     def test_successful_idempotent_match_is_not_a_failure_or_retried(self):
         self.check('idempotent')
@@ -140,8 +154,10 @@ class MCPReceiptTests(unittest.TestCase):
             matrix.message_begin_tools=recovery.begin_tools
             matrix.message_finish_tools=recovery.finish_tools
             matrix.message_current=recovery.tools_current
+            scratch = root / '.scratch'
+            scratch.mkdir()
             task = {'execution': 'child', 'identity': {'task_id': 'child', 'team_id': 'team'},
-                    'context': {'outputDirectory': str(root)}}
+                    'context': {'outputDirectory': str(root), 'scratchDirectory': str(scratch)}}
             record = {'member': {'role': 'worker', 'matrixUserId': '@cc:at'}, 'desired': {
                 'approvalMode': 'ask' if denied else 'allow', 'mcpServers': [{'name': 'fixture', 'url': f'http://127.0.0.1:{mcp.server_port}/mcp'}]}}
             import turn
@@ -188,7 +204,8 @@ class MCPReceiptTests(unittest.TestCase):
                 else:
                     _, answer=run()
                     self.assertEqual(answer,'first-ok')
-            print('Native fixture return:', json.dumps({'outcome':os.environ.get('MCP_FIXTURE_OUTCOME'),'calls':mcp.calls,'hooks':seen}), flush=True)
+            if outcome not in LARGE_RESULTS:
+                print('Native fixture return:', json.dumps({'outcome':os.environ.get('MCP_FIXTURE_OUTCOME'),'calls':mcp.calls,'hooks':seen}), flush=True)
             self.assertNotIn('fixture-mcp-private',json.dumps(model.requests))
             if denied:
                 self.assertEqual(mcp.calls,0)
@@ -220,6 +237,17 @@ class MCPReceiptTests(unittest.TestCase):
                 self.assertNotEqual(receipt.get('status'), 'error')
                 self.assertEqual(receipt['content']['result']['structuredContent'],
                                  {'ok': True, 'idempotent_hit': outcome == 'idempotent'})
+            elif outcome in LARGE_RESULTS:
+                block, = receipt['content']['result']['content']
+                reference = json.loads(block['text'])['localFile']
+                file = Path(reference['path'])
+                self.assertTrue(file.is_relative_to(scratch))
+                self.assertEqual(file.read_bytes(), FILE_BYTES)
+                self.assertEqual(reference['sha256'], sha256(FILE_BYTES).hexdigest())
+                messages = json.dumps(model.requests)
+                self.assertIn(reference['path'], messages)
+                self.assertNotIn(FILE_DATA, messages)
+                self.assertNotIn(FILE_DATA, json.dumps(seen))
             else:
                 self.assertEqual(receipt['status'], 'error')
             self.assertNotIn('effect', receipt)
