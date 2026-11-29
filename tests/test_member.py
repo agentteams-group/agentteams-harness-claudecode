@@ -138,6 +138,14 @@ class Wire(BaseHTTPRequestHandler):
                                "usage": usage}),
             ("message_stop", {}),
         ]
+        if first and getattr(self.server, "parallel_tool_input", None):
+            frames[4:4] = [
+                ("content_block_start", {"index": 1, "content_block": {
+                    "type": "tool_use", "id": "toolu_second", "name": tool_name, "input": {}}}),
+                ("content_block_delta", {"index": 1, "delta": {
+                    "type": "input_json_delta", "partial_json": json.dumps(self.server.parallel_tool_input)}}),
+                ("content_block_stop", {"index": 1}),
+            ]
         if first and getattr(self.server, "thinking", None):
             for _, value in frames:
                 if "index" in value:
