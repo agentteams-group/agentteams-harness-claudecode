@@ -1,5 +1,7 @@
 """Managed Claude Code member. Keep Matrix delivery separate from inference."""
 import asyncio
+import hashlib
+import threading
 import json
 import os
 from pathlib import Path
@@ -56,6 +58,8 @@ class MemberState:
     def __init__(self, config):
         self.config = config
         self.registered_start = False
+        self.save_lock = threading.Lock()
+        self.snapshot_lock = threading.Lock()
         self.handoff_checked = {}
         self.journal = config.parent / "claude-code.json"
         self.workspace = Path(os.environ["TEAMHARNESS_WORKSPACE"])
@@ -93,21 +97,24 @@ class MemberState:
             temp.replace(self.config)
 
     def save(self):
-        atomic_write(self.journal, json.dumps(self.data, ensure_ascii=False))
-        if self.remote:
-            mc("cp", self.journal, self.remote + "/runtime/" + self.journal.name)
+        with self.save_lock:
+            atomic_write(self.journal, json.dumps(self.data, ensure_ascii=False))
+            if self.remote:
+                mc("cp", self.journal, self.remote + "/runtime/" + self.journal.name)
 
     def flush_task_handoffs(self, actor):
         flush_handoffs(self.projects, self.handoff_checked, actor, native, self.backup_transcript)
 
     def backup_transcript(self, path):
         if self.remote:
-            mc("cp", path, self.remote + "/claude-code/projects/" + path.relative_to(self.projects).as_posix())
+            with self.snapshot_lock:
+                mc("cp", path, self.remote + "/claude-code/projects/" + path.relative_to(self.projects).as_posix())
 
     def snapshot(self):
         if self.remote:
-            mc("mirror", "--overwrite", self.projects, self.remote + "/claude-code/projects/")
-            mc("mirror", "--overwrite", self.workspace, self.remote + "/workspace/")
+            with self.snapshot_lock:
+                mc("mirror", "--overwrite", self.projects, self.remote + "/claude-code/projects/")
+                mc("mirror", "--overwrite", self.workspace, self.remote + "/workspace/")
 
 
 def matrix_ids(values, domain):
@@ -183,6 +190,12 @@ def manager_inputs(events):
             yield event
 
 
+def message_workspace(root, room, slot):
+    if slot.get("room_workspace"):
+        return root / ".rooms" / hashlib.sha256(room.encode()).hexdigest()
+    return root
+
+
 def execute(state, client, record, provider, event, agents, *, matrix=None, claim=None):
     while execute_input(state, client, record, provider, event, agents, matrix, claim):
         pass  # The Controller supplied a newer verified input frontier.
@@ -203,7 +216,7 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
     packet = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination") or {}
     phase = packet.get("kind") in {"handoff", "task_submitted", "main_task_ready"}
     if slot is None:
-        slot = events[eid] = {"stage": "prepare"}
+        slot = events[eid] = {"stage": "prepare", "room_workspace": bool(claim)}
     resuming = bool(claim and not phase and (slot.get("stage") == "inference"
         or ((claim.get("execution") or {}).get("checkpoint") or {}).get("completed_steps")))
     if resuming:
@@ -227,7 +240,11 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
             slot["delivered"] = True
             state.save()
             return
-        workspace = Path((task.get("context") or {}).get("outputDirectory") or state.workspace)
+        output_directory = (task.get("context") or {}).get("outputDirectory")
+        workspace = message_workspace(state.workspace, room, slot)
+        if output_directory:
+            workspace = Path(output_directory)
+        workspace.mkdir(parents=True, exist_ok=True)
         before = snapshot_outbox(workspace)
         body = event["body"]
         if slot.get("stage") == "refresh":
@@ -296,7 +313,7 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         if receipt and phase and packet["kind"] in {"handoff", "task_submitted"} and not receipt.get("displayText"):
             slot["silent_receipt"] = receipt["receiptId"]
         slot["answer"] = answer
-        if workspace == state.workspace:
+        if not output_directory:
             slot["outputs"] = changed_outbox_files(workspace, before)
         if delivery.get("acknowledgements"):
             state.data["deliveryContext"] = native({"operation": "ack_delivery_context", "middle": middle,
@@ -332,7 +349,7 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         saved = matrix.message_save_reply(claim["identity"], answer)
         deliver_message(client, matrix, saved, event, record["member"]["matrixUserId"], answer)
     for output in slot.get("outputs", []):
-        file_id = client.send_file(room, workspace_output_path(state.workspace, output), eid, eid + ":file:" + output)
+        file_id = client.send_file(room, workspace_output_path(message_workspace(state.workspace, room, slot), output), eid, eid + ":file:" + output)
         if not file_id.startswith("$"):
             raise RuntimeError("Matrix did not acknowledge the saved file")
     slot["delivered"] = True
@@ -348,7 +365,19 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         manager_receipts.flush(client.request)
 
 
-def poll(state, ready):
+def start_room(running, room, target, *args, **kwargs):
+    def execute():
+        try:
+            target(*args, **kwargs)
+        except Exception as error:
+            trace("inference.interrupted", room_id=room, error_type=type(error).__name__, error=str(error)[:1024])
+
+    thread = threading.Thread(target=execute)
+    thread.start()
+    running[room] = thread
+
+
+def poll(state, ready, running=None):
     state.refresh()
     record, transport, provider = load_member(state.config)
     member = record["member"]
@@ -364,19 +393,38 @@ def poll(state, ready):
     if not ready and (state.data.get("interaction_pending") or state.data.get("interaction_receipts")):
         pending = next(iter(state.data.get("interaction_pending", {}).values()), {})
         event = {"event_id": pending.get("run_id", "restart"), "room_id": pending.get("room_id", ""), "sender": member["matrixUserId"]}
-        asyncio.run(MatrixTurn(client, record, event, state.data, state.save).retire_previous())
+        asyncio.run(MatrixTurn(client, record, event, state.data, state.save).retire_previous(all_rooms=True))
     worker = role_of(record) != "manager" and bool(os.getenv("AGENTTEAMS_CONTROLLER_URL"))
     if worker:
-        matrix, pending, assignments = scan(client, record, transport, rooms, agents, ready, admitted, state.data["events"])
-        state.flush_task_handoffs(member["matrixUserId"])
-        recover_work(state, client, record, provider, assignments)
+        scan_args = (client, record, transport, rooms, agents, ready, admitted, state.data["events"])
+        matrix, pending, assignments = scan(*scan_args, busy_rooms=running) if running else scan(*scan_args)
+        if not running:
+            state.flush_task_handoffs(member["matrixUserId"])
+        if running is None:
+            recover_work(state, client, record, provider, assignments)
+        else:
+            from task_recovery import Recovery
+            recovery = Recovery(device_delivery=True)
+            tasks = recovery.discover()
+            recovery_scanned()
+            for entry in tasks["tasks"]:
+                task = entry["task"]
+                room = task.get("room_id")
+                if not room or room in running or not task.get("task_plan_id"):
+                    continue
+                start_room(running, room, recover_work, state, client, record, provider, assignments,
+                    recovery=recovery, snapshot={**tasks, "tasks": [entry]})
         if not ready:
             subprocess.run(["agt", "worker", "report-ready", "--name", os.getenv("AGENTTEAMS_WORKER_CR_NAME")
                             or os.environ["AGENTTEAMS_WORKER_NAME"]], check=True, timeout=20)
             recovery_scanned()
             trace("runtime.ready", evidence="matrix_sync_and_task_scan")
         for event, claim in pending:
-            execute(state, client, record, provider, event, agents, matrix=matrix, claim=claim)
+            if running is None:
+                execute(state, client, record, provider, event, agents, matrix=matrix, claim=claim)
+            elif event["room_id"] not in running:
+                start_room(running, event["room_id"], execute, state, client, record, provider,
+                    event, agents, matrix=matrix, claim=claim)
         return
     since = state.data["cursor"]
     batch = client.sync(since, 30000 if ready else 0)
@@ -416,18 +464,27 @@ def main():
     state = MemberState(Path(os.environ["TEAMHARNESS_RUNTIME_CONFIG"]))
     ready = False
     failures = 0
-    while True:
-        try:
-            poll(state, ready)
-            ready = True
-            failures = 0
-        except Exception as error:
-            failures += 1
-            trace("matrix.failed", error_type=type(error).__name__, error=str(error)[:1024])
-            delay = retry_delay(error, min(failures, 5))
-            delay = min(30, delay) if delay is not None else 30
-            trace("matrix.retry_scheduled", attempt=failures, retry_in_seconds=delay)
-            time.sleep(delay)
+    running = {}
+    try:
+        while True:
+            for room, thread in list(running.items()):
+                if not thread.is_alive():
+                    thread.join()
+                    del running[room]
+            try:
+                poll(state, ready, running)
+                ready = True
+                failures = 0
+            except Exception as error:
+                failures += 1
+                trace("matrix.failed", error_type=type(error).__name__, error=str(error)[:1024])
+                delay = retry_delay(error, min(failures, 5))
+                delay = min(30, delay) if delay is not None else 30
+                trace("matrix.retry_scheduled", attempt=failures, retry_in_seconds=delay)
+                time.sleep(delay)
+    finally:
+        for thread in running.values():
+            thread.join()
 
 
 if __name__ == "__main__":

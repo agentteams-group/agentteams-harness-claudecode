@@ -6,7 +6,7 @@ from worker_matrix_delivery import confirm_bound
 from worker_matrix_raw import RawWorkerSync, publish_raw_saved
 
 
-def scan(client, record, transport, rooms, agents, ready, admitted, events):
+def scan(client, record, transport, rooms, agents, ready, admitted, events, *, busy_rooms=()):
     member = record["member"]
     own = member["matrixUserId"]
     matrix = WorkerMatrix("claudecode", device_delivery=True)
@@ -33,7 +33,7 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events):
     pending, assignments = [], {}
     for row in matrix.pending(snapshot):
         room = row["room_id"]
-        if (room not in joined or ((room in failures or snapshot["state"]["rooms"].get(room, {}).get("gaps"))
+        if (room in busy_rooms or room not in joined or ((room in failures or snapshot["state"]["rooms"].get(room, {}).get("gaps"))
                 and requires_room_history(row, own))):
             continue
         event = admitted({**row["input"], "event_id": row["event_id"]}, room, rooms, member, agents, transport, policy)

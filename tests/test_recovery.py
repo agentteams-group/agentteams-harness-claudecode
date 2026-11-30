@@ -126,8 +126,10 @@ class WorkerRegression(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     bridge.main()
                 self.assertEqual(poll.call_count, 6)
-                self.assertTrue(all(call.args == (state.return_value, False) for call in poll.call_args_list[:5]))
-                self.assertEqual(poll.call_args.args, (state.return_value, True))
+                running = poll.call_args_list[0].args[2]
+                self.assertTrue(all(call.args[:2] == (state.return_value, False) for call in poll.call_args_list[:5]))
+                self.assertEqual(poll.call_args.args[:2], (state.return_value, True))
+                self.assertTrue(all(call.args[2] is running for call in poll.call_args_list))
                 self.assertEqual(wait.call_count, 4)
                 self.assertTrue(all(0 <= call.args[0] <= 30 for call in wait.call_args_list))
 

@@ -110,10 +110,10 @@ class MatrixTurn:
             self.data["interaction_receipts"].pop(key, None)
             self.save()
 
-    async def retire_previous(self):
+    async def retire_previous(self, *, all_rooms=False):
         await self.flush_receipts()
         for key, request in list(self.data.get("interaction_pending", {}).items()):
-            if request["context_id"] != self.context:
+            if request["context_id"] != self.context and (all_rooms or request["room_id"] == self.room):
                 await self.receipt(request, "expired")
                 self.data["interaction_pending"].pop(key, None)
                 self.save()
