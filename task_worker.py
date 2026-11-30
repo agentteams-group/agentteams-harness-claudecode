@@ -13,8 +13,8 @@ from task_operation import admit
 from task_recovery import Recovery, RecoveryConflict
 from worker_matrix_delivery import confirm_bound
 from worker_matrix_raw import publish_raw_saved, require_unencrypted_room
-from worker_handoff import recovery_scanned
 from worker_sessions import WorkerSessions
+from worker_handoff import recovery_scanned
 from runtime_observability import event as trace
 
 from turn import run_turn
@@ -135,10 +135,11 @@ def deliver(client, recovery, record, task, team, answer):
     return recovery.delivered(task["task_id"], team, event)
 
 
-def recover_work(state, client, record, provider, assignments):
-    recovery = Recovery(device_delivery=True)
+def recover_work(state, client, record, provider, assignments, *, recovery=None, snapshot=None):
+    recovery = recovery or Recovery(device_delivery=True)
     sessions = WorkerSessions("claudecode", recovery=recovery)
-    snapshot = recovery.discover()
+    own_scan = snapshot is None
+    snapshot = recovery.discover() if own_scan else snapshot
     claims = []
     for entry in snapshot["tasks"]:
         if not entry["task"].get("task_plan_id"):
@@ -152,7 +153,8 @@ def recover_work(state, client, record, provider, assignments):
             ending_event = client.send_content(ending['room_id'], ending['content'], ending['transaction'])
             retired_run_delivered(recovery.process, ending['transaction'], ending_event)
         claims.append((claimed, entry["team_id"]))
-    recovery_scanned()
+    if own_scan:
+        recovery_scanned()
     for claimed, team in claims:
         task = claimed["task"]
         execution = task["execution"]
