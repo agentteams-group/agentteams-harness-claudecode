@@ -17,6 +17,15 @@ from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny, 
 import yaml
 from opentelemetry import propagate, trace
 from telemetry import identity_attributes, model_requests, set_io, turn_span
+try:
+    from autonomous_checks import tracks_native_activity
+except ModuleNotFoundError as error:
+    if error.name != "autonomous_checks":
+        raise
+
+    def tracks_native_activity(target):
+        return target
+
 from task_recovery import Recovery
 from worker_files import persist_terminal, stage_output
 from agentteams_skill_warnings import check_skill, report_warnings
@@ -137,6 +146,7 @@ def file_allowed(tool, fields, workspace, skills, context):
     return any(path.is_relative_to(root) for root in [*input_directories(context), *(s.resolve() for s in skills)])
 
 
+@tracks_native_activity
 async def run_turn(record, provider, workspace, prompt, session, task, bundle, *, on_effect=None, on_checkpoint=None, interaction=None, message_identity=None):
     model = provider["models"][0]["id"]
     if (record["desired"].get("agentPackage") or {}).get("ref"):

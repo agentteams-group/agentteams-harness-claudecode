@@ -59,6 +59,8 @@ class MatrixTurn:
         return result
 
     async def block(self, key, block, body):
+        if self.hidden and block.get("type") != "confirmation":
+            return
         if block.get("type") == "thinking":
             block = {**block, "content": progress_text(block.get("content", ""))}
         content = {"body": progress_text(body), "org.agentteams.run": {

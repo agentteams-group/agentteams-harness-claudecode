@@ -57,7 +57,9 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
             claim = matrix.message_claim(matrix_event_key(room, row["event_id"]))
             if claim["recovery"] == "deliver":
                 slot = events.get(event["event_id"]) or {}
-                if slot.get("silent_receipt"):
+                if packet.get("kind") == "assistant_digest":
+                    matrix.message_cancel(claim["identity"])
+                elif slot.get("silent_receipt"):
                     if slot.get("answer") != claim["saved_result"]:
                         raise RuntimeError("Saved coordination receipt differs from its native result")
                     matrix.message_complete(claim["identity"])
