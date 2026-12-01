@@ -111,7 +111,18 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--configuration", action="store_true")
     parser.add_argument("--readiness", action="store_true")
+    parser.add_argument("--autonomous-check", action="store_true")
     args = parser.parse_args()
+    if args.autonomous_check:
+        from autonomous_checks import run_model_command
+
+        def patrol_configuration():
+            base, key, model, wire = configuration()
+            upstream = os.getenv("AGENTTEAMS_CLAUDE_UPSTREAM_API", "anthropic")
+            return base, key, model, {"anthropic": wire, "responses": "responses"}[upstream]
+
+        run_model_command(patrol_configuration)
+        return
     if args.readiness:
         try:
             result=readiness()
