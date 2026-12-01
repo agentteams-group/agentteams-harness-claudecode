@@ -102,7 +102,7 @@ def flush_handoffs(projects, checked, actor, confirm, backup):
             trace("task.handoff.deferred", session_id=path.stem, error=str(error)[:256])
 
 
-def commit_supplement(session, native_id, event_id, item):
+def commit_supplement(session, native_id, event_id, item, *, retire=True):
     """Prove the SDK input row before retiring Core's ordinary pending input."""
     from worker_matrix_state import WorkerMatrix, matrix_event_key
     from runtime_control import retire_native_supplement
@@ -130,6 +130,7 @@ def commit_supplement(session, native_id, event_id, item):
             digest = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
             if not matrix.native_current(snapshot, session, digest):
                 matrix.native_committed(key, snapshot, session, digest)
-            retire_native_supplement(matrix, key)
+            if retire:
+                retire_native_supplement(matrix, key)
             return
     raise RuntimeError('Claude native transcript has not persisted the supplementary input')
