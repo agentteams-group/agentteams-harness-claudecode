@@ -331,6 +331,12 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         slot.update(stage="reconciled", delivered=True)
         state.save()
         return
+    if packet.get("kind") == "assistant_digest":
+        if claim:
+            matrix.message_cancel(claim["identity"])
+        slot.update(stage="completed", delivered=True)
+        state.save()
+        return
     answer = slot.get("answer") or "This turn was interrupted. Verify any tool effects before sending a new request."
     require_unencrypted_room(client, room)
     if slot.get("silent_receipt"):
