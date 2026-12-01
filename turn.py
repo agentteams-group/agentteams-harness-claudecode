@@ -464,6 +464,8 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                     await asyncio.sleep(0.1)
             prompt = f"Use the registered Task tool {task_name} for Task operations.\n" + prompt
         await client.query(prompt)
+        if interaction:
+            await interaction.start_group()
         stream = client.receive_response()
         while True:
             # The CLI owns API timeouts. Keep controls responsive while it is

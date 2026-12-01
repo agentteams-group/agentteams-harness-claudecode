@@ -5,6 +5,7 @@ import json
 import os
 import time
 import uuid
+from importlib.util import find_spec
 from urllib.parse import quote
 
 from runtime_observability import redact
@@ -18,7 +19,7 @@ class TurnStopped(RuntimeError):
 
 
 class MatrixTurn:
-    def __init__(self, matrix, record, event, data, save):
+    def __init__(self, matrix, record, event, data, save, *, managed_message=False):
         self.matrix, self.record, self.event = matrix, record, event
         self.data, self.save = data, save
         self.own = record["member"]["matrixUserId"]
@@ -40,6 +41,11 @@ class MatrixTurn:
         self.task_identity = event.get("task_execution")
         self.outcome = "failed"
         self.terminal_sent = False
+        self.managed_message = managed_message
+        self.group = None
+        self.group_stop = None
+        self.group_inputs = {}
+        self.group_confirmed = []
         self.hidden = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest"
         channel = record.get("desired", {}).get("channels", {}).get("matrix", {})
         self.tools_visible = not channel.get("filter_tool_messages", record.get("matrix", {}).get("transport", {}).get("filter_tool_messages", False))
@@ -88,6 +94,45 @@ class MatrixTurn:
                 "/_matrix/client/v3/rooms/" + quote(self.room, safe="") + "/joined_members")
             self.direct = set(members.get("joined", {})) == {self.own, self.event["sender"]}
         await self.status("running")
+
+    async def start_group(self):
+        if (self.managed_message and not self.direct and not self.task_identity and not self.hidden
+                and not self.event.get("coordination_session") and find_spec("group_matrix")):
+            from group_matrix import GroupRun
+            self.group = await asyncio.to_thread(GroupRun.start, "claudecode", self.room,
+                self.event.get("sender"), self.run, request=lambda *args: self.matrix.request(*args, timeout=5))
+
+    async def send_supplement(self, native, eid, sender, body, task_input=False):
+        native_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.room + ":" + eid))
+        self.steers[eid] = native_id
+        self.data.setdefault("steers", {})[eid] = {"run_id": self.run, "body": body, "room_id": self.room,
+            "sender": sender, "native_uuid": native_id, "status": "pending", "task_supplement": task_input}
+        self.save()
+
+        async def supplementary():
+            yield {"type": "user", "uuid": native_id, "message": {"role": "user",
+                "content": f"[AgentTeams supplementary input {eid}]\n{body}"}, "parent_tool_use_id": None}
+
+        await native.query(supplementary())
+        self.seen.add(eid)
+
+    async def poll_group(self, native):
+        for control in self.group_confirmed[:]:
+            await asyncio.to_thread(self.group.settle, control, "accepted")
+            self.group_confirmed.remove(control)
+        for control in await asyncio.to_thread(self.group.poll):
+            eid = control["event_id"]
+            if self.stopped:
+                await asyncio.to_thread(self.group.settle, control, "rejected", "run_ending")
+            elif control["action"] == "stop":
+                self.group_stop = control
+                self.stopped = True
+                self.stop_started = time.monotonic()
+                await self.close("cancelled")
+                await native.interrupt()
+            else:
+                self.group_inputs[eid] = control
+                await self.send_supplement(native, eid, control["sender"], control["body"])
 
     async def receipt(self, request, status):
         if request["kind"] == "tool_approval":
@@ -274,16 +319,7 @@ class MatrixTurn:
                     if not await asyncio.to_thread(admit_native_supplement, matrix, matrix_event_key(room, eid)):
                         self.seen.add(eid)
                         return
-                native_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.room + ":" + eid))
-                self.steers[eid] = native_id
-                self.data.setdefault("steers", {})[eid] = {"run_id": self.run, "body": body, "room_id": room,
-                    "sender": sender, "native_uuid": native_id, "status": "pending", "task_supplement": task_input}
-                self.save()
-                async def supplementary():
-                    yield {"type": "user", "uuid": native_id, "message": {"role": "user",
-                        "content": f"[AgentTeams supplementary input {eid}]\n{body}"}, "parent_tool_use_id": None}
-                await native.query(supplementary())
-                self.seen.add(eid)
+                await self.send_supplement(native, eid, sender, body, task_input)
                 return  # A stdin write is not the native input-consumption receipt.
             else:
                 return
@@ -328,11 +364,15 @@ class MatrixTurn:
                 if item.get('task_supplement'):
                     from native_handoff import commit_supplement
                     commit_supplement(message.session_id, native_id, eid, item)
+                if eid in self.group_inputs:
+                    from native_handoff import commit_supplement
+                    commit_supplement(message.session_id, native_id, eid, item, retire=False)
+                    self.group_confirmed.append(self.group_inputs.pop(eid))
                 self.data["steers"][eid]["status"] = "consumed"
                 self.data["events"][eid] = {"delivered": True, "control": True}
                 self.steers.pop(eid)
                 self.save()
-        return not self.steers
+        return self.group_stop is not None or not self.steers
 
     async def poll(self, native):
         batch = await asyncio.to_thread(self.matrix.sync, self.cursor, 1000)
@@ -347,6 +387,8 @@ class MatrixTurn:
         next_check = 0
         while True:
             await self.poll(native)
+            if self.group:
+                await self.poll_group(native)
             if self.current and time.monotonic() >= next_check:
                 next_check = time.monotonic() + 2
                 if not await asyncio.to_thread(self.current):
@@ -401,6 +443,12 @@ class MatrixTurn:
             await self.resolve(key, status, False)
         if not terminal or self.terminal_sent:
             return
+        if self.group:
+            for control in self.group_confirmed:
+                await asyncio.to_thread(self.group.settle, control, "accepted")
+            if self.group_stop:
+                await asyncio.to_thread(self.group.settle, self.group_stop, "stopped")
+            await asyncio.to_thread(self.group.close, "stopped" if self.stopped else self.outcome)
         for index, fragment in list(self.fragments.items()):
             fragment.pop("_last", None)
             fragment.update(content=redact(fragment["content"]), isStreaming=False)

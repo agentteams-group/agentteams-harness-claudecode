@@ -198,6 +198,26 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.data["cursor"], "main-cursor")
         self.assertNotIn("$answer", self.data["events"])
 
+    async def test_group_receipts_follow_native_input_confirmation_and_shutdown(self):
+        group = self.turn.group = Mock()
+        steer = {"action": "steer", "event_id": "$steer", "body": "updated input", "sender": "@admin:at"}
+        stop = {"action": "stop", "event_id": "$stop"}
+        group.poll.return_value = [steer, stop]
+        await self.turn.poll_group(self.native)
+        self.native.interrupt.assert_awaited_once()
+        sent = await anext(self.native.query.await_args.args[0])
+        group.settle.assert_not_called()
+
+        with patch("native_handoff.commit_supplement") as commit:
+            self.turn.confirm_inputs(Mock(session_id="native-session", user_message_uuids=[sent["uuid"]], user_message_uuid=None))
+        self.assertEqual(commit.call_args.args[:3], ("native-session", sent["uuid"], "$steer"))
+        self.assertEqual(commit.call_args.kwargs, {"retire": False})
+        group.settle.assert_not_called()
+
+        await self.turn.close("cancelled", terminal=True)
+        self.assertEqual([call.args[:2] for call in group.settle.call_args_list], [(steer, "accepted"), (stop, "stopped")])
+        group.close.assert_called_once_with("stopped")
+
     async def test_plain_matrix_clients_can_answer_and_stop(self):
         waiter, request = await self.pending("AskUserQuestion", {"questions": [
             {"question": "Output?", "options": [{"label": "A"}, {"label": "B"}]}]})
