@@ -3,6 +3,8 @@ import asyncio
 import hashlib
 import json
 import os
+from pathlib import Path
+import sys
 import time
 import uuid
 from importlib.util import find_spec
@@ -10,6 +12,20 @@ from urllib.parse import quote
 
 from runtime_observability import redact
 from run_progress import progress_text, progress_value
+
+
+def report_task_stop(identity):
+    common = Path(os.environ["AGENTTEAMS_PLUGIN_DIR"]) / "mcp/common"
+    if str(common) not in sys.path:
+        sys.path.insert(0, str(common))
+    from task_cli import run
+    from task_receipt import task_receipt
+
+    task_id = identity["task_id"]
+    result = run({"action": "submit", "taskId": task_id, "team": identity["team_id"],
+                  "status": "BLOCKED", "summary": "An authorized operator stopped the current execution."})
+    return (task_receipt(result, task_id, "submit") is not None
+            and result["task"].get("resultStatus") == "BLOCKED")
 
 
 class TurnStopped(RuntimeError):
@@ -43,6 +59,7 @@ class MatrixTurn:
         self.terminal_sent = False
         self.managed_message = managed_message
         self.group = None
+        self.group_retry_at = 0
         self.group_stop = None
         self.group_inputs = {}
         self.group_confirmed = []
@@ -96,11 +113,16 @@ class MatrixTurn:
         await self.status("running")
 
     async def start_group(self):
-        if (self.managed_message and not self.direct and not self.task_identity and not self.hidden
-                and not self.event.get("coordination_session") and find_spec("group_matrix")):
-            from group_matrix import GroupRun
-            self.group = await asyncio.to_thread(GroupRun.start, "claudecode", self.room,
-                self.event.get("sender"), self.run, request=lambda *args: self.matrix.request(*args, timeout=5))
+        managed_room = self.managed_message and not self.event.get("coordination_session")
+        if self.group or self.direct or self.hidden or not (self.task_identity or managed_room):
+            return
+        if time.monotonic() < self.group_retry_at or not find_spec("group_matrix"):
+            return
+        self.group_retry_at = time.monotonic() + 2
+        from group_matrix import GroupRun
+        scope = {"task": self.task_identity} if self.task_identity else {}
+        self.group = await asyncio.to_thread(GroupRun.start, "claudecode", self.room,
+            self.event.get("sender"), self.run, request=lambda *args: self.matrix.request(*args, timeout=5), **scope)
 
     async def send_supplement(self, native, eid, sender, body, task_input=False):
         native_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.room + ":" + eid))
@@ -387,6 +409,8 @@ class MatrixTurn:
         next_check = 0
         while True:
             await self.poll(native)
+            if self.task_identity and not self.group:
+                await self.start_group()
             if self.group:
                 await self.poll_group(native)
             if self.current and time.monotonic() >= next_check:
@@ -447,6 +471,10 @@ class MatrixTurn:
             for control in self.group_confirmed:
                 await asyncio.to_thread(self.group.settle, control, "accepted")
             if self.group_stop:
+                if self.task_identity and not await asyncio.to_thread(report_task_stop, self.task_identity):
+                    await asyncio.to_thread(self.group.settle, self.group_stop, "rejected", "task_report_unconfirmed")
+                    await asyncio.to_thread(self.group.close, "failed")
+                    raise RuntimeError("Interrupted Task report could not be confirmed")
                 await asyncio.to_thread(self.group.settle, self.group_stop, "stopped")
             await asyncio.to_thread(self.group.close, "stopped" if self.stopped else self.outcome)
         for index, fragment in list(self.fragments.items()):

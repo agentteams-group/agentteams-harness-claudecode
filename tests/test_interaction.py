@@ -218,6 +218,26 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[:2] for call in group.settle.call_args_list], [(steer, "accepted"), (stop, "stopped")])
         group.close.assert_called_once_with("stopped")
 
+    async def test_task_room_stop_is_acknowledged_after_the_blocker_report(self):
+        identity = {"task_id": "exec-1", "team_id": "team", "generation": 1}
+        self.turn.task_identity = identity
+        self.turn.event["coordination_session"] = "exec-1"
+        group = Mock()
+        stop = {"action": "stop", "event_id": "$stop"}
+        group.poll.return_value = [stop]
+        with patch("group_matrix.GroupRun.start", return_value=group) as advertise, \
+                patch("interaction.report_task_stop", return_value=True) as report:
+            await self.turn.start_group()
+            self.assertEqual(advertise.call_args.kwargs["task"], identity)
+            await self.turn.poll_group(self.native)
+            self.native.interrupt.assert_awaited_once()
+            await self.turn.close("cancelled")
+            report.assert_not_called()
+            group.settle.assert_not_called()
+            await self.turn.close("cancelled", terminal=True)
+            report.assert_called_once_with(identity)
+        group.settle.assert_called_once_with(stop, "stopped")
+
     async def test_plain_matrix_clients_can_answer_and_stop(self):
         waiter, request = await self.pending("AskUserQuestion", {"questions": [
             {"question": "Output?", "options": [{"label": "A"}, {"label": "B"}]}]})

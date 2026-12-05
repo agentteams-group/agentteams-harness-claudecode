@@ -503,6 +503,8 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                     result_span.set_attribute("gen_ai.response.model", message.model)
                     result_span.set_attribute("gen_ai.response.id", getattr(message, "message_id", None) or "")
             if isinstance(message, ResultMessage):
+                if interaction and interaction.group_stop and interaction.task_identity:
+                    raise TurnStopped(message.session_id)
                 if task.get("_unverified_tool"):
                     raise UnverifiedToolEffect(f"{task['_unverified_tool']} 尚未确认执行结果，需要核对后继续。")
                 if interaction and not interaction.confirm_inputs(message):
