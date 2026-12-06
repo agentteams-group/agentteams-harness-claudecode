@@ -15,6 +15,29 @@ import turn
 
 
 class WorkerRegression(unittest.TestCase):
+    def test_only_next_message_in_a_room_consumes_attempt_budget(self):
+        import worker_sync
+        member = {"member": {"matrixUserId": "@worker:test"}, "desired": {}}
+        with patch("worker_sync.WorkerMatrix") as worker, patch("worker_sync.RawWorkerSync") as receiver, \
+                patch("worker_sync.managed_rooms", return_value={"!r", "!other"}), \
+                patch("task_coordination.controller_json", return_value={}):
+            matrix = worker.return_value
+            matrix.pending.return_value = [
+                {"event_id": event, "room_id": room, "intent": "message", "input": {}}
+                for room, event in (("!r", "$first"), ("!r", "$second"), ("!other", "$parallel"))
+            ]
+            matrix.message_claim.return_value = {"recovery": "resume"}
+            def poll(_):
+                receiver.call_args.args[4]({})
+                return {"state": {"rooms": {}}}, {}
+            receiver.return_value.poll.side_effect = poll
+            _, pending, _ = worker_sync.scan(
+                Mock(), member, {}, {}, set(), True,
+                lambda raw, room, *_: {"event_id": raw["event_id"], "room_id": room}, {},
+            )
+            self.assertEqual([event["event_id"] for event, _ in pending], ["$first", "$parallel"])
+            self.assertEqual(matrix.message_claim.call_count, 2)
+
     def test_completed_task_room_is_discovered_for_a_formal_followup(self):
         import worker_sync
         member = {"member": {"matrixUserId": "@worker:test"}, "desired": {}}
