@@ -31,6 +31,7 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
     receiver.ready = ready
     snapshot, failures = receiver.poll(10000 if ready else 0)
     pending, assignments = [], {}
+    queued_rooms = set(busy_rooms)
     for row in matrix.pending(snapshot):
         room = row["room_id"]
         if (room in busy_rooms or room not in joined or ((room in failures or snapshot["state"]["rooms"].get(room, {}).get("gaps"))
@@ -54,6 +55,8 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
             if task_id and task_id == packet.get("task_id"):
                 assignments[task_id] = event
         elif row["intent"] == "message":
+            if room in queued_rooms:
+                continue
             claim = matrix.message_claim(matrix_event_key(room, row["event_id"]))
             if claim["recovery"] == "deliver":
                 slot = events.get(event["event_id"]) or {}
@@ -66,6 +69,7 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
                 else:
                     deliver_message(client, matrix, claim, event, own, claim["saved_result"])
             elif claim["recovery"] == "resume":
+                queued_rooms.add(room)
                 pending.append((event, claim))
     return matrix, pending, assignments
 
