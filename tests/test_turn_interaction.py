@@ -88,6 +88,22 @@ class TurnInteractionTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.Event().wait()
             await self.drive(stream, watch, approval_mode=mode)
 
+    async def test_persistent_volume_is_available_outside_task_scope(self):
+        from turn import file_allowed, persistent_data_directory
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            data = root / "agent-data"
+            data.mkdir()
+            with patch("turn.DATA_DIRECTORY", data):
+                fields = {"file_path": str(data / "tools" / "bin" / "example")}
+                self.assertEqual(persistent_data_directory({}), data.resolve())
+                self.assertTrue(file_allowed("Write", fields, workspace, [], {}))
+                task = {"taskDirectory": str(workspace)}
+                self.assertIsNone(persistent_data_directory(task))
+                self.assertFalse(file_allowed("Write", fields, workspace, [], task))
+
     async def test_agent_allow_preserves_explicit_mcp_approval_and_user_questions(self):
         async def stream(options, client, interaction):
             interaction.permission = AsyncMock(return_value=False)

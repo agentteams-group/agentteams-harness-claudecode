@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+if [ -r /etc/profile.d/agent-tools-path.sh ]; then
+    . /etc/profile.d/agent-tools-path.sh
+fi
 set -euo pipefail
 source /opt/agentteams/scripts/lib/agentteams-env.sh
 # Claude emits SDK spans directly. Its short-lived stdio and preparation processes
