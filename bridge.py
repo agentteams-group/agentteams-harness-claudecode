@@ -284,7 +284,8 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         try:
             session, answer = asyncio.run(run_turn(record, provider, workspace, prompt,
                 session, task, Path(os.environ["AGENTTEAMS_PLUGIN_DIR"]), on_effect=before_effect, on_checkpoint=cache_checkpoint,
-                interaction=MatrixTurn(client, record, event, state.data, state.save, managed_message=bool(claim and not packet)),
+                interaction=MatrixTurn(client, record, event, state.data, state.save,
+                                       managed_message=bool(claim and not packet), backup_input=state.backup_transcript),
                 **({'message_identity': claim['identity']} if claim else {})))
         except TurnStopped as stopped:
             if claim:

@@ -28,7 +28,11 @@ class NativeHitlTests(unittest.TestCase):
             event = {"event_id": "$task", "sender": "@human:at", "room_id": "!dm:at"}
             sent = []
             matrix = Mock()
-            matrix.request.return_value = {"joined": {"@cc:at": {}, "@human:at": {}}}
+            self.matrix_requests = []
+            def request(method, path, content=None):
+                self.matrix_requests.append((method, path, content))
+                return {"joined": {"@cc:at": {}, "@human:at": {}}, "event_id": "$wire"}
+            matrix.request.side_effect = request
             def send(room, content, txn):
                 sent.append(content)
                 return "$card-" + str(len(sent))
@@ -124,7 +128,11 @@ class NativeHitlTests(unittest.TestCase):
         self.assertTrue(exists)
         self.assertEqual(answer[1], "second-ok")
         self.assertIn("second-turn", history)
+        self.assertIn("Keep earlier requirements", history)
+        self.assertIn("one final response", history)
         self.assertEqual(self.last_data["steers"]["$supplement"]["status"], "consumed")
+        receipts = [content for _, path, content in self.matrix_requests if '/send/com.agentteams.session_receipt/' in path]
+        self.assertEqual([row['m.relates_to']['event_id'] for row in receipts if row['status'] == 'read'], ['$supplement'])
 
     def test_real_native_task_approval_storage_failure_settles_without_running_bash(self):
         def save():

@@ -35,9 +35,10 @@ class TurnStopped(RuntimeError):
 
 
 class MatrixTurn:
-    def __init__(self, matrix, record, event, data, save, *, managed_message=False):
+    def __init__(self, matrix, record, event, data, save, *, managed_message=False, backup_input=None):
         self.matrix, self.record, self.event = matrix, record, event
         self.data, self.save = data, save
+        self.backup_input = backup_input
         self.own = record["member"]["matrixUserId"]
         self.room, self.run = event["room_id"], event.get("run_id") or event["event_id"]
         self.context = uuid.uuid4().hex
@@ -125,15 +126,17 @@ class MatrixTurn:
             self.event.get("sender"), self.run, request=lambda *args: self.matrix.request(*args, timeout=5), **scope)
 
     async def send_supplement(self, native, eid, sender, body, task_input=False):
+        from native_handoff import supplement_text
         native_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.room + ":" + eid))
+        prompt = supplement_text(eid, body)
         self.steers[eid] = native_id
-        self.data.setdefault("steers", {})[eid] = {"run_id": self.run, "body": body, "room_id": self.room,
+        self.data.setdefault("steers", {})[eid] = {"run_id": self.run, "body": body, "prompt": prompt, "room_id": self.room,
             "sender": sender, "native_uuid": native_id, "status": "pending", "task_supplement": task_input}
         self.save()
 
         async def supplementary():
             yield {"type": "user", "uuid": native_id, "message": {"role": "user",
-                "content": f"[AgentTeams supplementary input {eid}]\n{body}"}, "parent_tool_use_id": None}
+                "content": prompt}, "parent_tool_use_id": None}
 
         await native.query(supplementary())
         self.seen.add(eid)
@@ -172,8 +175,12 @@ class MatrixTurn:
 
     async def flush_receipts(self):
         for key, entry in list(self.data.get("interaction_receipts", {}).items()):
-            result = await asyncio.to_thread(self.matrix.send_content, entry["room"],
-                {"msgtype": "m.notice", "org.agentteams.progress_only": True, **entry["content"]}, key)
+            if entry.get("type") == "com.agentteams.session_receipt":
+                path = f"/_matrix/client/v3/rooms/{quote(entry['room'], safe='')}/send/{entry['type']}/{key}"
+                result = (await asyncio.to_thread(self.matrix.request, "PUT", path, entry["content"])).get("event_id")
+            else:
+                result = await asyncio.to_thread(self.matrix.send_content, entry["room"],
+                    {"msgtype": "m.notice", "org.agentteams.progress_only": True, **entry["content"]}, key)
             if not isinstance(result, str) or not result.startswith("$"):
                 raise RuntimeError("Matrix did not acknowledge the interaction receipt")
             self.data["interaction_receipts"].pop(key, None)
@@ -386,10 +393,23 @@ class MatrixTurn:
                 if item.get('task_supplement'):
                     from native_handoff import commit_supplement
                     commit_supplement(message.session_id, native_id, eid, item)
-                if eid in self.group_inputs:
+                elif eid in self.group_inputs:
                     from native_handoff import commit_supplement
                     commit_supplement(message.session_id, native_id, eid, item, retire=False)
                     self.group_confirmed.append(self.group_inputs.pop(eid))
+                else:
+                    from native_handoff import persisted_supplement
+                    path, _ = persisted_supplement(message.session_id, native_id, eid, item)
+                    if self.backup_input:
+                        self.backup_input(path)
+                    receipt_type = "com.agentteams.session_receipt"
+                    key = f"claudecode-{native_id}-read"
+                    self.data.setdefault("interaction_receipts", {})[key] = {
+                        "room": self.room, "type": receipt_type, "content": {
+                            "version": 1, "status": "read",
+                            "m.relates_to": {"rel_type": receipt_type, "event_id": eid},
+                        },
+                    }
                 self.data["steers"][eid]["status"] = "consumed"
                 self.data["events"][eid] = {"delivered": True, "control": True}
                 self.steers.pop(eid)
@@ -467,6 +487,7 @@ class MatrixTurn:
             await self.resolve(key, status, False)
         if not terminal or self.terminal_sent:
             return
+        await self.flush_receipts()
         if self.group:
             for control in self.group_confirmed:
                 await asyncio.to_thread(self.group.settle, control, "accepted")

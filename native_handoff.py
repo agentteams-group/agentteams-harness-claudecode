@@ -102,12 +102,19 @@ def flush_handoffs(projects, checked, actor, confirm, backup):
             trace("task.handoff.deferred", session_id=path.stem, error=str(error)[:256])
 
 
-def commit_supplement(session, native_id, event_id, item, *, retire=True):
-    """Prove the SDK input row before retiring Core's ordinary pending input."""
-    from worker_matrix_state import WorkerMatrix, matrix_event_key
-    from runtime_control import retire_native_supplement
+def supplement_text(event_id, body):
+    return (
+        f"[AgentTeams supplementary input {event_id}]\n"
+        "This is a supplement to the current request. Keep earlier requirements unless the user "
+        "explicitly changes them and preserve completed work. Address the original request and "
+        "all applicable supplements in one final response.\n\n"
+        f"{body}"
+    )
+
+
+def persisted_supplement(session, native_id, event_id, item):
     projects = Path(os.getenv('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'projects'
-    expected = f"[AgentTeams supplementary input {event_id}]\n{item['body']}"
+    expected = item.get('prompt', f"[AgentTeams supplementary input {event_id}]\n{item['body']}")
     for path in projects.glob('*/' + session + '.jsonl'):
         for line in path.read_text().splitlines():
             row = json.loads(line)
@@ -124,13 +131,20 @@ def commit_supplement(session, native_id, event_id, item, *, retire=True):
                 continue
             if content != expected and content != [{'type': 'text', 'text': expected}]:
                 raise RuntimeError('Claude native supplementary input differs from the admitted source')
-            matrix = WorkerMatrix('claudecode')
-            key = matrix_event_key(item['room_id'], event_id)
-            snapshot = matrix.native_input(key)
-            digest = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
-            if not matrix.native_current(snapshot, session, digest):
-                matrix.native_committed(key, snapshot, session, digest)
-            if retire:
-                retire_native_supplement(matrix, key)
-            return
+            return path, row
     raise RuntimeError('Claude native transcript has not persisted the supplementary input')
+
+
+def commit_supplement(session, native_id, event_id, item, *, retire=True):
+    """Prove the SDK input row before retiring Core's ordinary pending input."""
+    from worker_matrix_state import WorkerMatrix, matrix_event_key
+    from runtime_control import retire_native_supplement
+    _, row = persisted_supplement(session, native_id, event_id, item)
+    matrix = WorkerMatrix('claudecode')
+    key = matrix_event_key(item['room_id'], event_id)
+    snapshot = matrix.native_input(key)
+    digest = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+    if not matrix.native_current(snapshot, session, digest):
+        matrix.native_committed(key, snapshot, session, digest)
+    if retire:
+        retire_native_supplement(matrix, key)
