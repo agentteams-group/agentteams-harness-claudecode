@@ -134,12 +134,24 @@ def input_directories(context):
             for path in [Path(item["directory"]).resolve()] if path != root and path.is_relative_to(root)]
 
 
+DATA_DIRECTORY = Path("/opt/agent-data")
+
+
+def persistent_data_directory(context):
+    if not context.get("taskDirectory") and DATA_DIRECTORY.is_dir():
+        return DATA_DIRECTORY.resolve()
+    return None
+
+
 def file_allowed(tool, fields, workspace, skills, context):
     path = (workspace / (fields.get("file_path") or fields.get("path") or ".")).resolve()
     pattern = Path(fields.get("pattern") or "") if tool == "Glob" else Path()
     if pattern.is_absolute() or ".." in pattern.parts:
         return False
     if path.is_relative_to(workspace.resolve()):
+        return True
+    data = persistent_data_directory(context)
+    if data is not None and path.is_relative_to(data):
         return True
     if tool not in {"Read", "Grep", "Glob"}:
         return False
@@ -401,6 +413,9 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
             return PermissionResultAllow(updated_input=result if isinstance(result, dict) else fields)
 
         allowed_mcp = ["mcp__teamharness__task"] if decision or task.get("execution") else ["mcp__teamharness__*"]
+        additional_dirs = input_directories(context)
+        if data := persistent_data_directory(context):
+            additional_dirs.append(data)
         options = ClaudeAgentOptions(
             model=model, cwd=str(workspace), resume=session, session_id=new_session_id, tools=tools,
             allowed_tools=[name for name in tools if name != "AskUserQuestion"
@@ -409,7 +424,7 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
             system_prompt={"type": "preset", "preset": "claude_code", "append": instructions, "snapshot": False},
             setting_sources=[], plugins=[{"type": "local", "path": directory}],
             mcp_servers=servers, strict_mcp_config=True,
-            add_dirs=[str(path) for path in input_directories(context)],
+            add_dirs=[str(path) for path in additional_dirs],
             hooks={"PreToolUse": [HookMatcher(hooks=[before_tool])],
                    "PostToolUse": [HookMatcher(hooks=[after_tool])],
                    "PostToolUseFailure": [HookMatcher(hooks=[after_tool])]},

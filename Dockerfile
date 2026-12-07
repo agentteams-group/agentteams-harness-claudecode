@@ -20,6 +20,7 @@ RUN chmod 0755 /opt/agentteams/scripts/lib/mc-wrapper.sh \
 COPY --from=agentteams /plugins/teamharness /opt/agentteams/plugins/teamharness
 COPY --from=agentteams /deepseek-harness/scripts/matrix_channel.py /deepseek-harness/scripts/matrix_bridge.py /deepseek-harness/scripts/bridge_state.py /deepseek-harness/scripts/runtime_env.py /opt/agentteams/transport/
 COPY *.py entrypoint.sh /opt/agentteams/claude-code/
+COPY scripts/agent-tools-path.sh /etc/profile.d/agent-tools-path.sh
 ENV PYTHONPATH=/opt/agentteams/scripts/lib:/opt/agentteams/transport \
     AGENTTEAMS_PLUGIN_DIR=/opt/agentteams/plugins/teamharness \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
