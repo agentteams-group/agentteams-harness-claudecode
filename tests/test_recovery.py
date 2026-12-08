@@ -69,6 +69,32 @@ class WorkerRegression(unittest.TestCase):
             deliver.assert_called_once()
             self.assertEqual(deliver.call_args.args[-1], "saved bytes")
 
+    def test_failed_pending_record_fetch_does_not_stop_native_healthy_room_scan(self):
+        import worker_sync
+        from task_recovery import RecoveryUnavailable
+        from worker_matrix_state import WorkerMatrix
+
+        member = {"member": {"matrixUserId": "@worker:test"}, "desired": {}}
+        healthy = {"room_id": "!healthy", "event_id": "$healthy", "intent": "message", "input": {}}
+        snapshot = {"state": {"rooms": {}, "pending": ["older", "healthy"]}}
+        matrix = Mock()
+        matrix.recovery.request.side_effect = [RecoveryUnavailable("retained row unavailable"), healthy]
+        matrix.pending.side_effect = lambda state, **opts: WorkerMatrix.pending(matrix, state, **opts)
+        matrix.message_claim.return_value = {"recovery": "resume"}
+        with patch("worker_sync.WorkerMatrix", return_value=matrix), \
+                patch("worker_sync.RawWorkerSync") as receiver, \
+                patch("worker_sync.managed_rooms", return_value={"!healthy"}):
+            def poll(_):
+                receiver.call_args.args[4]({})
+                return snapshot, {}
+            receiver.return_value.poll.side_effect = poll
+            with self.assertLogs("worker_sync", "WARNING"):
+                _, pending, _ = worker_sync.scan(Mock(), member, {}, {}, set(), True,
+                    lambda raw, room, *_: {"event_id": raw["event_id"], "room_id": room}, {})
+        self.assertEqual([event["event_id"] for event, _ in pending], ["$healthy"])
+        self.assertEqual(snapshot["state"]["pending"], ["older", "healthy"])
+        self.assertEqual(matrix.message_claim.call_count, 1)
+
     def test_completed_task_room_is_discovered_for_a_formal_followup(self):
         import worker_sync
         member = {"member": {"matrixUserId": "@worker:test"}, "desired": {}}
