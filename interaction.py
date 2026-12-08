@@ -60,6 +60,7 @@ class MatrixTurn:
         self.stop_started = None
         self.seen = set()
         self.steers = {}
+        self.prompt_origin_revoked = False
         self.session = None
         self.current = None
         self.task_identity = event.get("task_execution")
@@ -136,6 +137,8 @@ class MatrixTurn:
 
     async def send_supplement(self, native, eid, sender, body, task_input=False):
         from native_handoff import supplement_text
+
+        self.prompt_origin_revoked = True
         native_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.room + ":" + eid))
         prompt = supplement_text(eid, body)
         self.steers[eid] = native_id

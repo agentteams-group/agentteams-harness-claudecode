@@ -31,6 +31,7 @@ from worker_handoff import recovery_scanned
 from worker_sync import scan, deliver_message
 from interaction import MatrixTurn, TurnStopped
 from agentteams_receipts import Receipts
+from protected_cli import SIGNER_ENV
 
 
 def mc(*args):
@@ -57,6 +58,10 @@ def retry_delay(error, attempt):
 class MemberState:
     def __init__(self, config):
         self.config = config
+        self.prompt_inputs = None
+        if os.getenv(SIGNER_ENV):
+            from agentteams_prompt_origin import PromptInputs
+            self.prompt_inputs = PromptInputs()
         self.registered_start = False
         self.save_lock = threading.Lock()
         self.snapshot_lock = threading.Lock()
@@ -282,10 +287,16 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
             def cache_checkpoint(native_ref, call_id, saved_execution):
                 return remember_checkpoint(state, sessions, work, matrix.recovery, native_ref, call_id, saved_execution)
         try:
+            source = ""
+            if (claim and not phase and role_of(record) == "leader"
+                    and (inputs := getattr(state, "prompt_inputs", None)) is not None):
+                source = inputs.take(event)
+                trace("prompt.origin", event_id=eid, current_matrix_input=bool(source))
             session, answer = asyncio.run(run_turn(record, provider, workspace, prompt,
                 session, task, Path(os.environ["AGENTTEAMS_PLUGIN_DIR"]), on_effect=before_effect, on_checkpoint=cache_checkpoint,
                 interaction=MatrixTurn(client, record, event, state.data, state.save,
                                        managed_message=bool(claim and not packet), backup_input=state.backup_transcript),
+                **({"prompt_origin": source} if source else {}),
                 **({'message_identity': claim['identity']} if claim else {})))
         except TurnStopped as stopped:
             if claim:
@@ -410,7 +421,11 @@ def poll(state, ready, running=None):
     worker = role_of(record) != "manager" and bool(os.getenv("AGENTTEAMS_CONTROLLER_URL"))
     if worker:
         scan_args = (client, record, transport, rooms, agents, ready, admitted, state.data["events"])
-        matrix, pending, assignments = scan(*scan_args, busy_rooms=running) if running else scan(*scan_args)
+        options = {"busy_rooms": running} if running else {}
+        if (role_of(record) == "leader" and (room := team.get("teamRoomId"))
+                and (inputs := getattr(state, "prompt_inputs", None)) is not None):
+            options["observe_live"] = lambda since, payload: inputs.observe(since, payload, room)
+        matrix, pending, assignments = scan(*scan_args, **options)
         if not running:
             state.flush_task_handoffs(member["matrixUserId"])
         if running is None:

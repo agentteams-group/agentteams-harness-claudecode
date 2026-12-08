@@ -33,6 +33,7 @@ from interaction import TurnStopped
 from responses_compat import model_endpoint
 from mcp_transport import observed_servers
 from mcp_local_files import compact_result
+from protected_cli import protected_cli
 
 
 class UnverifiedToolEffect(RuntimeError):
@@ -56,7 +57,8 @@ def prepare_assets(record, bundle, plugin):
     context = [(bundle / path).read_text() for path in prompts]
     context.append((bundle / "skills/team/task-management/SKILL.md").read_text())
     context.append(json.dumps({key: record.get(key) for key in ("member", "team")}, ensure_ascii=False))
-    context.extend((record["desired"].get("inlineConfig") or {}).values())
+    if record["desired"].get("promptSource") != "workspace-v1":
+        context.extend((record["desired"].get("inlineConfig") or {}).values())
     skills = plugin / "skills"
     skills.mkdir()
     for section in manifest["skills"].values():
@@ -159,10 +161,15 @@ def file_allowed(tool, fields, workspace, skills, context):
 
 
 @tracks_native_activity
-async def run_turn(record, provider, workspace, prompt, session, task, bundle, *, on_effect=None, on_checkpoint=None, interaction=None, message_identity=None):
+async def run_turn(record, provider, workspace, prompt, session, task, bundle, *, on_effect=None, on_checkpoint=None, interaction=None, message_identity=None, prompt_origin=""):
     model = provider["models"][0]["id"]
     if (record["desired"].get("agentPackage") or {}).get("ref"):
         raise ValueError("Claude Code does not support AgentSpec packages")
+    workspace_prompt = None
+    if record["desired"].get("promptSource") == "workspace-v1":
+        from agentteams_workspace_prompt import workspace_prompt_for_turn
+
+        workspace_prompt = await asyncio.to_thread(workspace_prompt_for_turn, record, role_of(record))
     with (turn_span(role_of(record), task, model, input=prompt) as span,
           model_requests(span, workspace, session) as new_session_id,
           tempfile.TemporaryDirectory(prefix="at-claude-skills-") as directory):
@@ -435,23 +442,25 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
         )
         try:
             projection = project_remote if recovery and task.get("execution") and context.get("scratchDirectory") else None
-            async with model_endpoint(provider) as base_url, observed_servers(servers, reserve_remote, returned_remote, projection) as observed:
+            async with model_endpoint(provider, workspace_prompt) as base_url, observed_servers(servers, reserve_remote, returned_remote, projection) as observed:
                 options.env["ANTHROPIC_BASE_URL"] = base_url
                 options.mcp_servers = observed
-                async with ClaudeSDKClient(options=options) as client:
-                    watcher = None
-                    if interaction:
-                        await interaction.start()
-                        watcher = asyncio.create_task(interaction.watch(client))
-                    try:
-                        return await receive(client, interaction, watcher, span, refreshed, prompt, task)
-                    finally:
-                        if watcher:
-                            watcher.cancel()
-                            with suppress(asyncio.CancelledError):
-                                await watcher
+                member = record["member"]
+                agent = os.getenv("AGENTTEAMS_WORKER_CR_NAME") or member.get("name") or os.getenv("AGENTTEAMS_WORKER_NAME", "")
+                with protected_cli(options, plugin, workspace, event_id=prompt_origin, agent=agent, interaction=interaction):
+                    async with ClaudeSDKClient(options=options) as client:
                         if interaction:
-                            await interaction.close("cancelled" if interaction.stopped else "expired")
+                            await interaction.start()
+                        watcher = asyncio.create_task(interaction.watch(client)) if interaction else None
+                        try:
+                            return await receive(client, interaction, watcher, span, refreshed, prompt, task)
+                        finally:
+                            if watcher:
+                                watcher.cancel()
+                                with suppress(asyncio.CancelledError):
+                                    await watcher
+                            if interaction:
+                                await interaction.close("cancelled" if interaction.stopped else "expired")
         finally:
             # Client teardown flushes the native tool_result before publishing
             # its cache descriptor, including when a later model request fails.

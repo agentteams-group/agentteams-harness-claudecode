@@ -6,7 +6,7 @@ from worker_matrix_delivery import confirm_bound
 from worker_matrix_raw import RawWorkerSync, publish_raw_saved
 
 
-def scan(client, record, transport, rooms, agents, ready, admitted, events, *, busy_rooms=()):
+def scan(client, record, transport, rooms, agents, ready, admitted, events, *, busy_rooms=(), observe_live=None):
     member = record["member"]
     own = member["matrixUserId"]
     matrix = WorkerMatrix("claudecode", device_delivery=True)
@@ -27,7 +27,9 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
                 return "task_notification", packet["task_id"]
             return "message", None
 
-    receiver = RawWorkerSync(matrix, client, own, classify, observe, event_types=("m.room.message", "org.agentteams.coordination"))
+    receiver = RawWorkerSync(matrix, client, own, classify, observe,
+        event_types=("m.room.message", "org.agentteams.coordination"),
+        **({"observe_live": observe_live} if observe_live else {}))
     receiver.ready = ready
     snapshot, failures = receiver.poll(10000 if ready else 0)
     pending, assignments = [], {}

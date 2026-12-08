@@ -100,13 +100,37 @@ async def stream_events(body, provider):
             await close()
 
 
-def responses_app(provider):
+def responses_app(provider, workspace_prompt=None, *, anthropic=False):
     from starlette.applications import Starlette
     from starlette.responses import JSONResponse, StreamingResponse
     from starlette.routing import Route
 
     def error(message, status):
         return JSONResponse({"type":"error", "error":{"type":"invalid_request_error", "message":message}}, status_code=status)
+
+    async def forward_messages(request, body):
+        import httpx
+        from starlette.background import BackgroundTask
+
+        hop = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
+               "trailer", "transfer-encoding", "upgrade", "host", "content-length"}
+        client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), follow_redirects=False)
+        endpoint = provider["baseUrl"].rstrip("/").removesuffix("/v1") + "/v1/messages"
+        headers = {name: value for name, value in request.headers.items() if name not in hop}
+        try:
+            upstream = await client.send(client.build_request("POST", endpoint, params=request.query_params,
+                                                               headers=headers, json=body), stream=True)
+        except BaseException:
+            await client.aclose()
+            raise
+
+        async def close():
+            await upstream.aclose()
+            await client.aclose()
+
+        return StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code,
+                                 headers={name: value for name, value in upstream.headers.items() if name not in hop},
+                                 background=BackgroundTask(close))
 
     async def messages(request):
         credential = request.headers.get("authorization", "").removeprefix("Bearer ") or request.headers.get("x-api-key", "")
@@ -118,6 +142,15 @@ def responses_app(provider):
             return error("Expected an Anthropic Messages JSON object", 400)
         if not isinstance(body, dict) or body.get("model") != provider["models"][0]["id"]:
             return error("The model must match the saved Agent configuration", 400)
+        if workspace_prompt:
+            system = body.get("system", [])
+            if isinstance(system, str):
+                system = [{"type": "text", "text": system}] if system else []
+            if not isinstance(system, list):
+                return error("Expected Anthropic system instructions", 400)
+            body["system"] = [*system, {"type": "text", "text": workspace_prompt}]
+        if anthropic:
+            return await forward_messages(request, body)
         if body.keys() - _MESSAGE_FIELDS:
             return error("Unsupported Anthropic request fields", 400)
         # LiteLLM otherwise falls back to Chat Completions, which is not this mode.
@@ -135,16 +168,16 @@ def responses_app(provider):
 
 
 @asynccontextmanager
-async def model_endpoint(provider):
+async def model_endpoint(provider, workspace_prompt=None):
     mode = os.getenv("AGENTTEAMS_CLAUDE_UPSTREAM_API", "anthropic")
-    if mode == "anthropic":
+    if mode == "anthropic" and not workspace_prompt:
         yield provider["baseUrl"].rstrip("/").removesuffix("/v1")
         return
-    if mode != "responses":
+    if mode not in {"anthropic", "responses"}:
         raise ValueError("AGENTTEAMS_CLAUDE_UPSTREAM_API must be anthropic or responses")
     import uvicorn
     sock = socket.create_server(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(responses_app(provider), log_config=None, access_log=False,
+    server = uvicorn.Server(uvicorn.Config(responses_app(provider, workspace_prompt, anthropic=mode == "anthropic"), log_config=None, access_log=False,
                                          lifespan="off", timeout_graceful_shutdown=2))
     thread = threading.Thread(target=server.run, kwargs={"sockets":[sock]}, daemon=True)
     thread.start()
@@ -152,7 +185,7 @@ async def model_endpoint(provider):
         deadline = time.monotonic() + 10
         while not server.started:
             if not thread.is_alive() or time.monotonic() >= deadline:
-                raise RuntimeError("Claude Responses adapter did not start")
+                raise RuntimeError("Claude model adapter did not start")
             await asyncio.sleep(0.01)
         yield "http://127.0.0.1:" + str(sock.getsockname()[1])
     finally:

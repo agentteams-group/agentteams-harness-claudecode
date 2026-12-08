@@ -118,8 +118,9 @@ class ModelRequests(TestCase):
             "AGENTTEAMS_LLM_STREAM_TIMEOUT_S": "15",
         }, clear=True))
 
-    def run_native(self, session=None, interaction=None, approval_mode=None, prompt="private-test-prompt"):
+    def run_native(self, session=None, interaction=None, approval_mode=None, prompt="private-test-prompt", desired=None):
         record = {"member": {"role": "manager"}, "desired": {"approvalMode": approval_mode} if approval_mode else {}}
+        record["desired"].update(desired or {})
         provider = {"baseUrl": f"http://127.0.0.1:{self.http.server_port}", "apiKey": "fixture-secret",
                     "models": [{"id": "claude-sonnet-4-6"}]}
         return asyncio.run(run_turn(record, provider, self.directory, prompt, session,
@@ -127,6 +128,40 @@ class ModelRequests(TestCase):
 
     def attempts(self):
         return [s for s in self.exporter.get_finished_spans() if s.name == "claude-code.model.request"]
+
+    def test_workspace_prompt_replaces_legacy_prompt_on_native_resume(self):
+        desired = {"promptSource": "workspace-v1", "inlineConfig": {"agents": "legacy-inline-fixture"}}
+        revisions = ["first-revision-fixture", "second-revision-fixture", ""]
+        with mock.patch("agentteams_workspace_prompt.workspace_prompt_for_turn", side_effect=revisions), \
+                mock.patch.dict(os.environ, {"AGENTTEAMS_OTEL_CAPTURE_CONTENT": "true"}):
+            session, _ = self.run_native(desired={"inlineConfig": desired["inlineConfig"]})
+            self.assertTrue(all("legacy-inline-fixture" in json.dumps(body) for body in self.http.bodies))
+            self.http.bodies.clear()
+            migrated, _ = self.run_native(session=session, desired=desired)
+            first = self.http.bodies[:]
+            self.http.bodies.clear()
+            resumed, _ = self.run_native(session=session, desired=desired)
+            second = self.http.bodies[:]
+            self.http.bodies.clear()
+            cleared, _ = self.run_native(session=session, desired=desired)
+            empty = self.http.bodies[:]
+        self.assertEqual(migrated, session)
+        self.assertEqual(resumed, session)
+        self.assertEqual(cleared, session)
+        for bodies, expected in zip((first, second, empty), revisions):
+            self.assertTrue(bodies)
+            for body in bodies:
+                sent = json.dumps(body, ensure_ascii=False)
+                self.assertEqual(sent.count("-revision-fixture"), int(bool(expected)))
+                if expected:
+                    self.assertIn(expected, sent)
+                self.assertNotIn("legacy-inline-fixture", sent)
+        journals = list((self.directory / ".claude/projects").rglob("*.jsonl"))
+        self.assertTrue(journals)
+        for file in journals:
+            self.assertNotIn("-revision-fixture", file.read_text())
+        for span in self.attempts():
+            self.assertNotIn("-revision-fixture", str(span.attributes))
 
     def test_native_cli_accepts_adapter_pings_while_upstream_is_silent(self):
         requests = []
