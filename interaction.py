@@ -28,6 +28,13 @@ def report_task_stop(identity):
             and result["task"].get("resultStatus") == "BLOCKED")
 
 
+async def query_user_input(native, native_id, prompt):
+    async def source():
+        yield {"type": "user", "uuid": native_id, "message": {"role": "user",
+            "content": prompt}, "parent_tool_use_id": None}
+    await native.query(source())
+
+
 class TurnStopped(RuntimeError):
     def __init__(self, session=None):
         super().__init__("Claude execution was cancelled")
@@ -59,6 +66,8 @@ class MatrixTurn:
         self.outcome = "failed"
         self.terminal_sent = False
         self.managed_message = managed_message
+        self.promoted_control = managed_message and event.get("_promoted_control") is True
+        self.promoted_input = None
         self.group = None
         self.group_retry_at = 0
         self.group_stop = None
@@ -134,12 +143,27 @@ class MatrixTurn:
             "sender": sender, "native_uuid": native_id, "status": "pending", "task_supplement": task_input}
         self.save()
 
-        async def supplementary():
-            yield {"type": "user", "uuid": native_id, "message": {"role": "user",
-                "content": prompt}, "parent_tool_use_id": None}
-
-        await native.query(supplementary())
+        await query_user_input(native, native_id, prompt)
         self.seen.add(eid)
+
+    async def query(self, native, prompt):
+        native_id = str(uuid.uuid4())
+        self.promoted_input = {"native_id": native_id, "body": prompt}
+        await query_user_input(native, native_id, prompt)
+
+    def queue_promoted_receipt(self, session):
+        if not session or not self.promoted_input:
+            return
+        eid = self.event["event_id"]
+        kind = "com.agentteams.session_receipt"
+        key = hashlib.sha256(json.dumps([self.room, eid, "read"]).encode()).hexdigest()
+        self.data.setdefault("interaction_receipts", {}).setdefault(key, {
+            "room": self.room, "type": kind,
+            "native_proof": {"session": session, **self.promoted_input},
+            "content": {"version": 1, "status": "read", "m.relates_to": {"rel_type": kind, "event_id": eid}},
+        })
+        self.promoted_input = None
+        self.save()
 
     async def poll_group(self, native):
         for control in self.group_confirmed[:]:
@@ -176,6 +200,16 @@ class MatrixTurn:
     async def flush_receipts(self):
         for key, entry in list(self.data.get("interaction_receipts", {}).items()):
             if entry.get("type") == "com.agentteams.session_receipt":
+                if proof := entry.get("native_proof"):
+                    from native_handoff import commit_supplement
+                    eid = entry["content"]["m.relates_to"]["event_id"]
+                    try:
+                        await asyncio.to_thread(commit_supplement, proof["session"], proof["native_id"], eid,
+                                                {"room_id": entry["room"], "body": proof["body"]}, retire=False)
+                    except (OSError, ValueError, RuntimeError):
+                        continue  # Keep checking the exact UUID after the turn ends or the Worker restarts.
+                    entry.pop("native_proof", None)
+                    self.save()
                 path = f"/_matrix/client/v3/rooms/{quote(entry['room'], safe='')}/send/{entry['type']}/{key}"
                 result = (await asyncio.to_thread(self.matrix.request, "PUT", path, entry["content"])).get("event_id")
             else:

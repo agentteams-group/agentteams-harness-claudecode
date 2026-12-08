@@ -56,6 +56,26 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         await turn.close("completed", terminal=True)
         self.assertEqual(self.sent, [])
 
+    async def test_promoted_supplement_receipt_waits_for_its_native_user_row(self):
+        event = {**self.event, "event_id": "$late", "_promoted_control": True}
+        turn = MatrixTurn(self.matrix, self.record, event, self.data, self.save, managed_message=True)
+        await turn.query(self.native, "supplement")
+        message = await anext(self.native.query.call_args.args[0])
+        self.assertEqual(message["message"], {"role": "user", "content": "supplement"})
+        turn.queue_promoted_receipt("session-id")
+        self.matrix.request.return_value = {"event_id": "$read"}
+        with patch("native_handoff.commit_supplement", side_effect=[RuntimeError("not persisted"), None]) as commit:
+            await turn.flush_receipts()
+            self.matrix.request.assert_not_called()
+            await turn.flush_receipts()
+            commit.assert_called_with("session-id", message["uuid"], "$late",
+                {"room_id": "!dm:at", "body": "supplement"}, retire=False)
+        _, path, content = self.matrix.request.call_args.args
+        self.assertIn("/send/com.agentteams.session_receipt/", path)
+        self.assertEqual(content["status"], "read")
+        self.assertEqual(content["m.relates_to"]["event_id"], "$late")
+        self.assertEqual(self.data["interaction_receipts"], {})
+
     async def test_approval_is_one_shot_and_bound_to_room_actor_and_run(self):
         waiter, request = await self.pending()
         pending = self.approval()

@@ -478,7 +478,10 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                         raise RuntimeError("The registered TeamHarness Task tool is unavailable")
                     await asyncio.sleep(0.1)
             prompt = f"Use the registered Task tool {task_name} for Task operations.\n" + prompt
-        await client.query(prompt)
+        if interaction and interaction.promoted_control is True:
+            await interaction.query(client, prompt)
+        else:
+            await client.query(prompt)
         if interaction:
             await interaction.start_group()
         stream = client.receive_response()
@@ -511,6 +514,8 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                 span.set_attribute("agentteams.turn.id", message.data.get("uuid") or "")
                 if interaction:
                     interaction.session = message.data.get("session_id")
+                    if interaction.promoted_control is True:
+                        interaction.queue_promoted_receipt(interaction.session)
             if isinstance(message, StreamEvent) and interaction:
                 await interaction.stream(message.event)
             if isinstance(message, AssistantMessage):
@@ -518,6 +523,8 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                     result_span.set_attribute("gen_ai.response.model", message.model)
                     result_span.set_attribute("gen_ai.response.id", getattr(message, "message_id", None) or "")
             if isinstance(message, ResultMessage):
+                if interaction and interaction.promoted_control is True:
+                    interaction.queue_promoted_receipt(message.session_id)
                 if interaction and interaction.group_stop and interaction.task_identity:
                     raise TurnStopped(message.session_id)
                 if task.get("_unverified_tool"):
