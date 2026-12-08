@@ -1,9 +1,15 @@
 """Use the shared Matrix cursor and pending inbox for managed Workers."""
+import logging
+
 from task_coordination import include_task_rooms, requires_room_history
 from matrix_bridge import managed_rooms
+from worker_matrix_history import history_blocking
 from worker_matrix_state import WorkerMatrix, matrix_event_key
 from worker_matrix_delivery import confirm_bound
 from worker_matrix_raw import RawWorkerSync, publish_raw_saved
+
+
+log = logging.getLogger(__name__)
 
 
 def scan(client, record, transport, rooms, agents, ready, admitted, events, *, busy_rooms=(), observe_live=None):
@@ -31,50 +37,58 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
         event_types=("m.room.message", "org.agentteams.coordination"),
         **({"observe_live": observe_live} if observe_live else {}))
     receiver.ready = ready
-    snapshot, failures = receiver.poll(10000 if ready else 0)
+    snapshot, _ = receiver.poll(10000 if ready else 0)
     pending, assignments = [], {}
     queued_rooms = set(busy_rooms)
-    for row in matrix.pending(snapshot):
+    def pending_unavailable(_key, error):
+        log.warning("Managed Matrix retained input unavailable; leaving it pending: %s", type(error).__name__)
+
+    for row in matrix.pending(snapshot, on_unavailable=pending_unavailable):
         room = row["room_id"]
-        if (room in busy_rooms or room not in joined or ((room in failures or snapshot["state"]["rooms"].get(room, {}).get("gaps"))
-                and requires_room_history(row, own))):
-            continue
-        event = admitted({**row["input"], "event_id": row["event_id"]}, room, rooms, member, agents, transport, policy)
-        if not event or event.get("control"):
-            continue
-        if row.get("promoted_for"):
-            event["_promoted_control"] = True
-        packet = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination") or {}
-        if packet.get("kind") == "task_assigned" and row["intent"] == "message":
-            # Older inputs retained the ordinary-message classification. The
-            # authenticated notification belongs to recover_work, never to a
-            # second inference path. Retire only an unused ordinary claim.
-            claim = matrix.message_claim(matrix_event_key(room, row["event_id"]))
-            if claim["recovery"] == "resume" and not claim["execution"].get("checkpoint"):
-                matrix.message_cancel(claim["identity"])
-            assignments[packet["task_id"]] = event
-            continue
-        if row["intent"] == "task_notification":
-            task_id = (row.get("work") or {}).get("task_id")
-            if task_id and task_id == packet.get("task_id"):
-                assignments[task_id] = event
-        elif row["intent"] == "message":
-            if room in queued_rooms:
+        try:
+            if (room in busy_rooms or room not in joined or (history_blocking(snapshot, room, row)
+                    and requires_room_history(row, own))):
                 continue
-            claim = matrix.message_claim(matrix_event_key(room, row["event_id"]))
-            if claim["recovery"] == "deliver":
-                slot = events.get(event["event_id"]) or {}
-                if packet.get("kind") == "assistant_digest":
+            event = admitted({**row["input"], "event_id": row["event_id"]}, room, rooms, member, agents, transport, policy)
+            if not event or event.get("control"):
+                continue
+            if row.get("promoted_for"):
+                event["_promoted_control"] = True
+            packet = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination") or {}
+            if packet.get("kind") == "task_assigned" and row["intent"] == "message":
+                # Older inputs retained the ordinary-message classification. The
+                # authenticated notification belongs to recover_work, never to a
+                # second inference path. Retire only an unused ordinary claim.
+                claim = matrix.message_claim(matrix_event_key(room, row["event_id"]))
+                if claim["recovery"] == "resume" and not claim["execution"].get("checkpoint"):
                     matrix.message_cancel(claim["identity"])
-                elif slot.get("silent_receipt"):
-                    if slot.get("answer") != claim["saved_result"]:
-                        raise RuntimeError("Saved coordination receipt differs from its native result")
-                    matrix.message_complete(claim["identity"])
-                else:
-                    deliver_message(client, matrix, claim, event, own, claim["saved_result"])
-            elif claim["recovery"] == "resume":
-                queued_rooms.add(room)
-                pending.append((event, claim))
+                assignments[packet["task_id"]] = event
+                continue
+            if row["intent"] == "task_notification":
+                task_id = (row.get("work") or {}).get("task_id")
+                if task_id and task_id == packet.get("task_id"):
+                    assignments[task_id] = event
+            elif row["intent"] == "message":
+                if room in queued_rooms:
+                    continue
+                claim = matrix.message_claim(matrix_event_key(room, row["event_id"]))
+                if claim["recovery"] == "deliver":
+                    slot = events.get(event["event_id"]) or {}
+                    if packet.get("kind") == "assistant_digest":
+                        matrix.message_cancel(claim["identity"])
+                    elif slot.get("silent_receipt"):
+                        if slot.get("answer") != claim["saved_result"]:
+                            raise RuntimeError("Saved coordination receipt differs from its native result")
+                        matrix.message_complete(claim["identity"])
+                    else:
+                        deliver_message(client, matrix, claim, event, own, claim["saved_result"])
+                elif claim["recovery"] == "resume":
+                    queued_rooms.add(room)
+                    pending.append((event, claim))
+        except Exception as exc:
+            # The row remains in the shared inbox. A failed admission or saved
+            # reply must not make this scan drop work from other rooms.
+            log.warning("Managed Matrix work pending in %s: %s", room, type(exc).__name__)
     return matrix, pending, assignments
 
 
