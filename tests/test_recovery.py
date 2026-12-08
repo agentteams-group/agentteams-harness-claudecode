@@ -83,7 +83,8 @@ class WorkerRegression(unittest.TestCase):
         matrix.message_claim.return_value = {"recovery": "resume"}
         with patch("worker_sync.WorkerMatrix", return_value=matrix), \
                 patch("worker_sync.RawWorkerSync") as receiver, \
-                patch("worker_sync.managed_rooms", return_value={"!healthy"}):
+                patch("worker_sync.managed_rooms", return_value={"!healthy"}), \
+                patch("task_coordination.controller_json", return_value={}):
             def poll(_):
                 receiver.call_args.args[4]({})
                 return snapshot, {}
