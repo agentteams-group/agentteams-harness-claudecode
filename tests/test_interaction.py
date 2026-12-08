@@ -63,13 +63,16 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         message = await anext(self.native.query.call_args.args[0])
         self.assertEqual(message["message"], {"role": "user", "content": "supplement"})
         turn.queue_promoted_receipt("session-id")
-        self.matrix.request.return_value = {"event_id": "$read"}
+        self.matrix.request.side_effect = [OSError("Matrix did not acknowledge the receipt"), {"event_id": "$read"}]
         with patch("native_handoff.commit_supplement", side_effect=[RuntimeError("not persisted"), None]) as commit:
             await turn.flush_receipts()
             self.matrix.request.assert_not_called()
             await turn.flush_receipts()
+            self.assertTrue(self.data["interaction_receipts"])
+            await turn.flush_receipts()
             commit.assert_called_with("session-id", message["uuid"], "$late",
-                {"room_id": "!dm:at", "body": "supplement"}, retire=False)
+                {"room_id": "!dm:at", "body": "supplement", "prompt": "supplement"}, retire=False)
+            self.assertEqual(commit.call_count, 2)
         _, path, content = self.matrix.request.call_args.args
         self.assertIn("/send/com.agentteams.session_receipt/", path)
         self.assertEqual(content["status"], "read")

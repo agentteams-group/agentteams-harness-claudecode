@@ -205,17 +205,25 @@ class MatrixTurn:
                     eid = entry["content"]["m.relates_to"]["event_id"]
                     try:
                         await asyncio.to_thread(commit_supplement, proof["session"], proof["native_id"], eid,
-                                                {"room_id": entry["room"], "body": proof["body"]}, retire=False)
+                                                {"room_id": entry["room"], "body": proof["body"],
+                                                 "prompt": proof["body"]}, retire=False)
                     except (OSError, ValueError, RuntimeError):
                         continue  # Keep checking the exact UUID after the turn ends or the Worker restarts.
-                    entry.pop("native_proof", None)
+                    entry["native_proof"] = None
                     self.save()
                 path = f"/_matrix/client/v3/rooms/{quote(entry['room'], safe='')}/send/{entry['type']}/{key}"
-                result = (await asyncio.to_thread(self.matrix.request, "PUT", path, entry["content"])).get("event_id")
+                try:
+                    result = (await asyncio.to_thread(self.matrix.request, "PUT", path, entry["content"])).get("event_id")
+                except (OSError, ValueError, RuntimeError):
+                    if "native_proof" in entry:
+                        continue
+                    raise
             else:
                 result = await asyncio.to_thread(self.matrix.send_content, entry["room"],
                     {"msgtype": "m.notice", "org.agentteams.progress_only": True, **entry["content"]}, key)
             if not isinstance(result, str) or not result.startswith("$"):
+                if "native_proof" in entry:
+                    continue
                 raise RuntimeError("Matrix did not acknowledge the interaction receipt")
             self.data["interaction_receipts"].pop(key, None)
             self.save()

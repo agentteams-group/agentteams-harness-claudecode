@@ -17,7 +17,7 @@ from turn import run_turn
 
 
 class NativeHitlTests(unittest.TestCase):
-    def native(self, name, fields, approve=True, control=None, thinking=None, task=False, verify_supplement=False, retained_context=None, save=None):
+    def native(self, name, fields, approve=True, control=None, thinking=None, task=False, verify_supplement=False, retained_context=None, save=None, promoted=False):
         with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Wire) as http:
             threading.Thread(target=http.serve_forever, daemon=True).start()
             self.addCleanup(http.shutdown)
@@ -26,6 +26,8 @@ class NativeHitlTests(unittest.TestCase):
             root = Path(directory)
             record = {"member": {"role": "worker", "matrixUserId": "@cc:at", "personalRoomId": "!dm:at"}, "desired": {}}
             event = {"event_id": "$task", "sender": "@human:at", "room_id": "!dm:at"}
+            if promoted:
+                event["_promoted_control"] = True
             sent = []
             matrix = Mock()
             self.matrix_requests = []
@@ -63,7 +65,7 @@ class NativeHitlTests(unittest.TestCase):
                    "AGENTTEAMS_HITL_TIMEOUT_SECONDS": "5"}
             with patch.dict(os.environ, env, clear=True):
                 self.last_data = {"events": {}}
-                interaction = MatrixTurn(matrix, record, event, self.last_data, save or Mock())
+                interaction = MatrixTurn(matrix, record, event, self.last_data, save or Mock(), managed_message=promoted)
                 if verify_supplement:
                     confirm = interaction.confirm_inputs
                     def confirm_task_input(message):
@@ -133,6 +135,19 @@ class NativeHitlTests(unittest.TestCase):
         self.assertEqual(self.last_data["steers"]["$supplement"]["status"], "consumed")
         receipts = [content for _, path, content in self.matrix_requests if '/send/com.agentteams.session_receipt/' in path]
         self.assertEqual([row['m.relates_to']['event_id'] for row in receipts if row['status'] == 'read'], ['$supplement'])
+
+    def test_real_native_promoted_input_receipt_uses_the_persisted_uuid(self):
+        with patch("worker_matrix_state.WorkerMatrix") as matrix, \
+                patch("runtime_control.retire_native_supplement") as retire:
+            matrix.return_value.native_current.return_value = False
+            answer, _, history, _ = self.native("Bash", {"command": "printf ordinary"}, promoted=True)
+            self.assertEqual(answer[1], "first-ok")
+            self.assertIn("Complete the task", history)
+            matrix.return_value.native_committed.assert_called_once()
+            retire.assert_not_called()
+        receipts = [content for _, path, content in self.matrix_requests
+                    if '/send/com.agentteams.session_receipt/' in path]
+        self.assertEqual([row['m.relates_to']['event_id'] for row in receipts if row['status'] == 'read'], ['$task'])
 
     def test_real_native_task_approval_storage_failure_settles_without_running_bash(self):
         def save():
