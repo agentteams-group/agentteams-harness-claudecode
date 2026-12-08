@@ -40,9 +40,10 @@ class NativeHandoffTest(unittest.TestCase):
                 client.assert_not_called()
 
     def test_supplement_requires_exact_native_user_row_before_retiring_input(self):
-        from native_handoff import commit_supplement
+        from native_handoff import commit_supplement, supplement_text
         session, native = str(uuid4()), str(uuid4())
-        item = {'room_id': '!task:test', 'body': 'additional requirement'}
+        item = {'room_id': '!task:test', 'body': 'additional requirement',
+                'prompt': supplement_text('$extra', 'additional requirement')}
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': tmp}), \
                 patch('worker_matrix_state.WorkerMatrix') as matrix, \
                 patch('runtime_control.retire_native_supplement') as retire:
@@ -50,7 +51,7 @@ class NativeHandoffTest(unittest.TestCase):
             project.mkdir(parents=True)
             transcript = project / (session + '.jsonl')
             row = {'uuid': native, 'sessionId': session, 'type': 'user',
-                   'message': {'role': 'user', 'content': '[AgentTeams supplementary input $extra]\nadditional requirement'}}
+                   'message': {'role': 'user', 'content': supplement_text('$extra', item['body'])}}
             transcript.write_text(json.dumps(dict(row, uuid=str(uuid4()))) + '\n')
             with self.assertRaisesRegex(RuntimeError, 'has not persisted'):
                 commit_supplement(session, native, '$extra', item)
@@ -62,9 +63,10 @@ class NativeHandoffTest(unittest.TestCase):
             retire.assert_called_once()
 
     def test_queued_supplement_requires_exact_session_uuid_and_prompt(self):
-        from native_handoff import commit_supplement
+        from native_handoff import commit_supplement, supplement_text
         session, native = str(uuid4()), str(uuid4())
-        item = {'room_id': '!task:test', 'body': 'additional requirement'}
+        item = {'room_id': '!task:test', 'body': 'additional requirement',
+                'prompt': supplement_text('$extra', 'additional requirement')}
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': tmp}), \
                 patch('worker_matrix_state.WorkerMatrix') as matrix, \
                 patch('runtime_control.retire_native_supplement') as retire:
@@ -72,7 +74,7 @@ class NativeHandoffTest(unittest.TestCase):
             project.mkdir(parents=True)
             transcript = project / (session + '.jsonl')
             attachment = {'type': 'queued_command', 'source_uuid': native, 'commandMode': 'prompt',
-                          'prompt': '[AgentTeams supplementary input $extra]\nadditional requirement'}
+                          'prompt': supplement_text('$extra', item['body'])}
             row = {'uuid': str(uuid4()), 'sessionId': session, 'type': 'attachment',
                    'isSidechain': False, 'attachment': attachment}
             for invalid in (dict(row, sessionId=str(uuid4())), dict(row, isSidechain=True),

@@ -284,7 +284,8 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         try:
             session, answer = asyncio.run(run_turn(record, provider, workspace, prompt,
                 session, task, Path(os.environ["AGENTTEAMS_PLUGIN_DIR"]), on_effect=before_effect, on_checkpoint=cache_checkpoint,
-                interaction=MatrixTurn(client, record, event, state.data, state.save, managed_message=bool(claim and not packet)),
+                interaction=MatrixTurn(client, record, event, state.data, state.save,
+                                       managed_message=bool(claim and not packet), backup_input=state.backup_transcript),
                 **({'message_identity': claim['identity']} if claim else {})))
         except TurnStopped as stopped:
             if claim:
@@ -400,6 +401,12 @@ def poll(state, ready, running=None):
         pending = next(iter(state.data.get("interaction_pending", {}).values()), {})
         event = {"event_id": pending.get("run_id", "restart"), "room_id": pending.get("room_id", ""), "sender": member["matrixUserId"]}
         asyncio.run(MatrixTurn(client, record, event, state.data, state.save).retire_previous(all_rooms=True))
+    elif not running and state.data.get("interaction_receipts"):
+        event = {"event_id": "receipt", "room_id": "", "sender": member["matrixUserId"]}
+        try:
+            asyncio.run(MatrixTurn(client, record, event, state.data, state.save).flush_receipts())
+        except (OSError, ValueError, RuntimeError) as error:
+            trace("matrix.receipt.deferred", error=type(error).__name__)
     worker = role_of(record) != "manager" and bool(os.getenv("AGENTTEAMS_CONTROLLER_URL"))
     if worker:
         scan_args = (client, record, transport, rooms, agents, ready, admitted, state.data["events"])

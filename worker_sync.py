@@ -40,6 +40,8 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
         event = admitted({**row["input"], "event_id": row["event_id"]}, room, rooms, member, agents, transport, policy)
         if not event or event.get("control"):
             continue
+        if row.get("promoted_for"):
+            event["_promoted_control"] = True
         packet = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination") or {}
         if packet.get("kind") == "task_assigned" and row["intent"] == "message":
             # Older inputs retained the ordinary-message classification. The

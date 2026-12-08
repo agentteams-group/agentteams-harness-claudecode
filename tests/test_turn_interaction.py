@@ -56,6 +56,7 @@ class TurnInteractionTests(unittest.IsolatedAsyncioTestCase):
             event = {"event_id": "$input", "sender": "@human:at", "room_id": "!room:at"}
             matrix = Mock()
             matrix.send_content.return_value = "$card"
+            matrix.request.return_value = {"event_id": "$receipt"}
             interaction = MatrixTurn(matrix, record, event, {"events": {}, "sessions": {}}, Mock())
             interaction.start = AsyncMock()
             client = Mock()
@@ -155,7 +156,10 @@ class TurnInteractionTests(unittest.IsolatedAsyncioTestCase):
                 "content": {"body": "Use CSV instead", "com.agentteams.control": {
                     "action": "steer", "agent_id": "@cc:at", "run_id": "$input"}}}, native)
             await asyncio.Event().wait()
-        self.assertEqual(await self.drive(stream, watch), ("native-session", "updated answer"))
+        with patch("native_handoff.persisted_supplement", return_value=(Path("/native/session"), {})) as stored:
+            self.assertEqual(await self.drive(stream, watch), ("native-session", "updated answer"))
+        stored.assert_called_once()
+        self.assertEqual(stored.call_args.args[2], "$steer")
         self.assertEqual(calls, 2)
 
     async def test_stop_never_returns_a_completed_answer(self):

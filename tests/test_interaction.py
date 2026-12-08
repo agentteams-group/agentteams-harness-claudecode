@@ -56,6 +56,29 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         await turn.close("completed", terminal=True)
         self.assertEqual(self.sent, [])
 
+    async def test_promoted_supplement_receipt_waits_for_its_native_user_row(self):
+        event = {**self.event, "event_id": "$late", "_promoted_control": True}
+        turn = MatrixTurn(self.matrix, self.record, event, self.data, self.save, managed_message=True)
+        await turn.query(self.native, "supplement")
+        message = await anext(self.native.query.call_args.args[0])
+        self.assertEqual(message["message"], {"role": "user", "content": "supplement"})
+        turn.queue_promoted_receipt("session-id")
+        self.matrix.request.side_effect = [OSError("Matrix did not acknowledge the receipt"), {"event_id": "$read"}]
+        with patch("native_handoff.commit_supplement", side_effect=[RuntimeError("not persisted"), None]) as commit:
+            await turn.flush_receipts()
+            self.matrix.request.assert_not_called()
+            await turn.flush_receipts()
+            self.assertTrue(self.data["interaction_receipts"])
+            await turn.flush_receipts()
+            commit.assert_called_with("session-id", message["uuid"], "$late",
+                {"room_id": "!dm:at", "body": "supplement", "prompt": "supplement"}, retire=False)
+            self.assertEqual(commit.call_count, 2)
+        _, path, content = self.matrix.request.call_args.args
+        self.assertIn("/send/com.agentteams.session_receipt/", path)
+        self.assertEqual(content["status"], "read")
+        self.assertEqual(content["m.relates_to"]["event_id"], "$late")
+        self.assertEqual(self.data["interaction_receipts"], {})
+
     async def test_approval_is_one_shot_and_bound_to_room_actor_and_run(self):
         waiter, request = await self.pending()
         pending = self.approval()
@@ -184,7 +207,8 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         message = await anext(source)
         self.assertIn("Additional requirement", message["message"]["content"])
         self.assertNotIn("$steer", self.data["events"])
-        self.turn.confirm_inputs(Mock(user_message_uuids=[message["uuid"]], user_message_uuid=None))
+        with patch("native_handoff.persisted_supplement", return_value=(Path("/native/session"), {})):
+            self.turn.confirm_inputs(Mock(user_message_uuids=[message["uuid"]], user_message_uuid=None))
         self.assertTrue(self.data["events"]["$steer"]["delivered"])
         await self.turn.handle("!dm:at", self.raw(control("stop"), event_id="$stop"), self.native)
         self.native.interrupt.assert_awaited_once()
@@ -197,6 +221,40 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         await self.turn.poll(self.native)
         self.assertEqual(self.data["cursor"], "main-cursor")
         self.assertNotIn("$answer", self.data["events"])
+
+    async def test_direct_read_waits_for_each_native_snapshot_and_survives_matrix_retry(self):
+        self.turn.direct = True
+        self.turn.backup_input = Mock(side_effect=OSError('native snapshot failed'))
+        control = {"body": "same text", "com.agentteams.control": {
+            "action": "steer", "run_id": "$source", "agent_id": "@cc:at"}}
+        for eid in ('$one', '$two'):
+            await self.turn.handle('!dm:at', self.raw(control, event_id=eid), self.native)
+        first, second = self.turn.steers.values()
+        self.assertNotEqual(first, second)
+
+        with patch('native_handoff.persisted_supplement', return_value=(Path('/native/session'), {})) as stored:
+            confirmation = Mock(session_id='native-session', user_message_uuids=[first], user_message_uuid=None)
+            with self.assertRaisesRegex(OSError, 'native snapshot failed'):
+                self.turn.confirm_inputs(confirmation)
+            await self.turn.flush_receipts()
+            self.matrix.request.assert_not_called()
+            self.turn.backup_input.side_effect = None
+            self.assertFalse(self.turn.confirm_inputs(confirmation))
+            self.assertNotIn('$two', self.data['events'])
+            confirmation.user_message_uuids = [second]
+            self.assertTrue(self.turn.confirm_inputs(confirmation))
+            self.assertEqual([call.args[2] for call in stored.call_args_list], ['$one', '$one', '$two'])
+
+        self.matrix.request.side_effect = OSError('Matrix unavailable')
+        with self.assertRaisesRegex(OSError, 'Matrix unavailable'):
+            await self.turn.flush_receipts()
+        replacement = MatrixTurn(self.matrix, self.record, self.event, self.data, self.save)
+        self.matrix.request.side_effect = None
+        self.matrix.request.return_value = {'event_id': '$ack'}
+        self.matrix.request.reset_mock()
+        await replacement.retire_previous(all_rooms=True)
+        sent = [call.args[2]['m.relates_to']['event_id'] for call in self.matrix.request.call_args_list]
+        self.assertEqual(sent, ['$one', '$two'])
 
     async def test_group_receipts_follow_native_input_confirmation_and_shutdown(self):
         group = self.turn.group = Mock()
