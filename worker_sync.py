@@ -40,7 +40,10 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
     snapshot, _ = receiver.poll(10000 if ready else 0)
     pending, assignments = [], {}
     queued_rooms = set(busy_rooms)
-    for row in matrix.pending(snapshot):
+    def pending_unavailable(_key, error):
+        log.warning("Managed Matrix retained input unavailable; leaving it pending: %s", type(error).__name__)
+
+    for row in matrix.pending(snapshot, on_unavailable=pending_unavailable):
         room = row["room_id"]
         try:
             if (room in busy_rooms or room not in joined or (history_blocking(snapshot, room, row)
