@@ -50,6 +50,7 @@ class WorkerRegression(unittest.TestCase):
         }
         with patch("worker_sync.WorkerMatrix") as worker, patch("worker_sync.RawWorkerSync") as receiver, \
                 patch("worker_sync.managed_rooms", return_value={row["room_id"] for row in rows}), \
+                patch("task_coordination.controller_json", return_value={}), \
                 patch("worker_sync.deliver_message") as deliver:
             matrix = worker.return_value
             matrix.pending.return_value = rows
