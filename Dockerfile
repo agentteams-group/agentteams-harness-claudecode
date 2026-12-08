@@ -28,5 +28,5 @@ COPY health_adapter.py /opt/agentteams/health_adapter.py
 RUN printf '#!/bin/sh\nexec python3 /opt/agentteams/health_adapter.py "$@"\n' > /opt/agentteams/harness-health \
     && chmod 0755 /opt/agentteams/harness-health
 
-LABEL io.agentteams.harness.prompt-source="workspace-v1"
+LABEL io.agentteams.harness.workspace-prompt-version="1"
 ENTRYPOINT ["python3", "/opt/agentteams/scripts/lib/runtime_supervisor.py", "--runtime", "claudecode", "--", "bash", "/opt/agentteams/claude-code/entrypoint.sh"]
