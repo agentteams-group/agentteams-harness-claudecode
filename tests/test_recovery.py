@@ -146,17 +146,21 @@ class WorkerRegression(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);config=root/"runtime.yaml"
             def storage(*args):
-                if args[0]=="cp":
-                    Path(args[-1]).write_text("{}")
-                    return ""
                 if args[0]=="ls":
                     path=args[-1]
                     if path.endswith("/runtime/"):return ""
                     if path.endswith("/claude-code/"):return '{"key":"receipts/"}\n'
                     return '{"key":"claude-code/"}\n'
                 raise AssertionError("Unexpected storage mutation: "+str(args))
+            def download(command, **_options):
+                self.assertEqual(command[:3], ["mc", "cp", "test/bucket/agents/cc/runtime/runtime.yaml"])
+                Path(command[-1]).write_text("{}")
+                return subprocess.CompletedProcess(command, 0)
+
             with patch.dict(os.environ,TEAMHARNESS_WORKSPACE=str(root/"workspace"),CLAUDE_CONFIG_DIR=str(root/".claude"),
-                            AGENTTEAMS_STORAGE_PREFIX="test/bucket",AGENTTEAMS_WORKER_NAME="cc"), patch("bridge.mc",side_effect=storage):
+                            AGENTTEAMS_STORAGE_PREFIX="test/bucket",AGENTTEAMS_WORKER_NAME="cc"), \
+                    patch("bridge.mc", side_effect=storage), patch("bridge.subprocess.run", side_effect=download), \
+                    patch("bridge.load_member"):
                 state=bridge.MemberState(config)
             self.assertEqual(state.data["events"],{})
 
