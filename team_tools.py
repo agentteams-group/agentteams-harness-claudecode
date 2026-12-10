@@ -48,9 +48,11 @@ def prepare(event, role):
             **({"matrix_input_sources": event["frames"]} if event.get("frames") else {})}})
     if not packet and os.getenv("AGENTTEAMS_CONTROLLER_URL"):
         context.update(task_native.invoke({"operation": "room_context", "room": event["room_id"]}))
-    if os.getenv("AGENTTEAMS_CONTROLLER_URL") and (role == "manager" or context.get("planning")):
+    if os.getenv("AGENTTEAMS_CONTROLLER_URL") and (role == "manager" or context.get("planning") or event.get("_leader_intake")):
         context["roster"] = task_native.invoke({"operation": "roster", "role": role,
             "team": os.environ.get("AGENTTEAMS_TEAM_NAME") if role == "leader" else None})
+    if event.get("_leader_intake"):
+        context["leaderIntake"] = True
     return context
 
 
@@ -114,7 +116,8 @@ def serve(context):
             elif task_only:
                 raise ValueError("Only the Task tool is available in this phase")
             else:
-                response = server.handle_request(req)
+                options = {"room_reply": (context["sourceRoom"], context["sourceEvent"])} if context.get("leaderIntake") else {}
+                response = server.handle_request(req, **options)
         except (KeyError, OSError, ValueError) as error:
             response = {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32603, "message": str(error)}}
         if response is not None:

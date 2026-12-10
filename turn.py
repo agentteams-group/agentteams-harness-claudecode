@@ -552,7 +552,7 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                     return message.session_id, completed.get("displayText") or completed["fact"]
                 if interaction and interaction.stopped:
                     raise TurnStopped(message.session_id)
-                if message.is_error or message.subtype != "success" or not message.result:
+                if message.is_error or message.subtype != "success" or (not message.result and not task.get("leaderIntake")):
                     reason = message.terminal_reason or message.subtype
                     if message.api_error_status is not None:
                         reason = f"gateway HTTP {message.api_error_status}"
@@ -561,7 +561,7 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                     task["refresh"] = json.loads(refreshed.read_text())
                 if interaction:
                     await interaction.status("completed")
-                return message.session_id, message.result
+                return message.session_id, message.result or ""
         raise RuntimeError("Claude Code exited without a result")
     except TurnStopped:
         raise

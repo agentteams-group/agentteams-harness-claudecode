@@ -153,6 +153,17 @@ def load_member(path):
     return record, transport, config["models"]["providers"]["agentteams-gateway"]
 
 
+def permits_group(room, raw, rooms, member, transport, deny):
+    if rooms.get(room) != "team":
+        return False
+    sender = raw.get("sender")
+    denied = matrix_ids(deny.get("groupDenyExtra") or [], member["matrixUserId"].split(":", 1)[1])
+    allowed = transport.get("groupAllowFrom") or []
+    policy = transport.get("groupPolicy")
+    return ("*" not in denied and sender not in denied
+            and (policy == "open" or (policy == "allowlist" and (sender in allowed or "*" in allowed))))
+
+
 def admitted(raw, room, rooms, member, agents, transport, deny):
     own = member["matrixUserId"]
     sender, event_id = raw.get("sender"), raw.get("event_id")
@@ -271,6 +282,10 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         if task.get("context"):
             facts["context"] = native({"operation": "model_context", "context": task["context"]})
         prompt = "\n".join([*delivery.get("facts", []), *([json.dumps(facts, ensure_ascii=False)] if facts else []), body])
+        if event.get("_leader_intake"):
+            from leader_room_input import triage_prompt
+            prompt = triage_prompt(room, eid, prompt)
+            task["leaderIntake"] = True
         task.update(room=room, coordination=packet, carrier=event.get("carrier", {}))
         slot.update(stage="inference", replayable=True, attempts=slot.get("attempts", 0) + 1)
         state.save()
@@ -330,6 +345,9 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         receipt = task.get("_completed")
         if receipt and phase and packet["kind"] in {"handoff", "task_submitted"} and not receipt.get("displayText"):
             slot["silent_receipt"] = receipt["receiptId"]
+        if event.get("_leader_intake"):
+            from leader_room_input import leader_result
+            answer = leader_result(answer)
         slot["answer"] = answer
         if not output_directory:
             slot["outputs"] = changed_outbox_files(workspace, before)
@@ -355,6 +373,14 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         slot.update(stage="completed", delivered=True)
         state.save()
         return
+    if event.get("_leader_intake") and "answer" in slot:
+        from leader_room_input import quiet_leader_result
+        if quiet_leader_result(slot["answer"] or ""):
+            matrix.message_save_reply(claim["identity"], "NO_REPLY")
+            matrix.message_complete(claim["identity"])
+            slot.update(stage="completed", delivered=True)
+            state.save()
+            return
     answer = slot.get("answer") or "This turn was interrupted. Verify any tool effects before sending a new request."
     require_unencrypted_room(client, room)
     if slot.get("silent_receipt"):
