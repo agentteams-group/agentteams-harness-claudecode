@@ -174,6 +174,9 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
           tempfile.TemporaryDirectory(prefix="at-claude-skills-") as directory):
         plugin = Path(directory)
         instructions = prepare_assets(record, bundle, plugin)
+        if task.get("leaderIntake"):
+            from leader_room_input import TRIAGE_INSTRUCTIONS
+            instructions += "\n\n" + TRIAGE_INSTRUCTIONS
         if task.get("execution"):
             instructions += "\n读取和修改工作文件时使用 Read、Write 和 Edit。需要验证文件内容时可用已安装的 Python 3。使用其他命令行工具前先确认其可用性。"
         if task.get("planning"):
