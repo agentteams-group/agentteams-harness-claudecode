@@ -22,7 +22,7 @@ from task_coordination import notification, IgnoredNotification
 from worker_matrix_raw import require_unencrypted_room
 from worker_matrix_state import WorkerMatrix
 from worker_sessions import WorkerSessions
-from worker_runtime_config import project
+from worker_runtime_config import WORKER_CONFIG_REFRESH_SECONDS, project, refresh_worker_snapshot
 
 from turn import role_of, run_turn
 from task_worker import native, recover_work, remember_checkpoint, transcript_digest
@@ -71,8 +71,9 @@ class MemberState:
         self.projects = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects"
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.projects.mkdir(parents=True, exist_ok=True)
-        prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
-        self.remote = prefix.rstrip("/") + "/agents/" + os.environ["AGENTTEAMS_WORKER_NAME"] if prefix else ""
+        self.storage_prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX", "").rstrip("/")
+        self.remote = self.storage_prefix + "/agents/" + os.environ["AGENTTEAMS_WORKER_NAME"] if self.storage_prefix else ""
+        self.next_config_refresh = 0.0
         self.refresh()
         if self.remote:
             rows = mc("ls", "--json", self.remote + "/runtime/")
@@ -96,10 +97,15 @@ class MemberState:
                 mc("mirror", "--overwrite", self.remote + "/workspace/", self.workspace)
 
     def refresh(self):
-        if self.remote:
-            temp = self.config.with_suffix(".pending")
-            mc("cp", self.remote + "/runtime/runtime.yaml", temp)
-            temp.replace(self.config)
+        if not self.storage_prefix or time.monotonic() < self.next_config_refresh:
+            return
+        self.next_config_refresh = time.monotonic() + WORKER_CONFIG_REFRESH_SECONDS
+        try:
+            refresh_worker_snapshot(self.config, self.storage_prefix, os.environ["AGENTTEAMS_WORKER_NAME"], load_member)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as error:
+            if not self.config.is_file():
+                raise
+            trace("runtime.config_refresh_failed", error_type=type(error).__name__)
 
     def save(self):
         with self.save_lock:
@@ -455,7 +461,7 @@ def poll(state, ready, running=None):
                     event, agents, matrix=matrix, claim=claim)
         return
     since = state.data["cursor"]
-    batch = client.sync(since, 30000 if ready else 0)
+    batch = client.sync(since, WORKER_CONFIG_REFRESH_SECONDS * 1000 if ready else 0)
     joined = managed_rooms(client, batch, rooms, member["matrixUserId"], transport)
     if role_of(record) == "manager":
         for room in joined:

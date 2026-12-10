@@ -29,6 +29,7 @@ except ModuleNotFoundError as error:
 from task_recovery import Recovery
 from worker_files import persist_terminal, stage_output
 from agentteams_skill_warnings import check_skill, report_warnings
+from worker_runtime_config import sync_skill_files
 from interaction import TurnStopped
 from responses_compat import model_endpoint
 from mcp_transport import observed_servers
@@ -76,9 +77,7 @@ def prepare_assets(record, bundle, plugin):
             destination = skills / name
             prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
             if prefix:
-                remote = f"{prefix.rstrip('/')}/{record['storage']['memberPrefix']}/skills/{name}/"
-                subprocess.run(["mc", "mirror", "--overwrite", remote, str(destination)], check=True,
-                               timeout=30, capture_output=True)
+                sync_skill_files(prefix, record["member"]["runtimeName"], name, destination)
             else:
                 root = Path(os.environ["TEAMHARNESS_RUNTIME_CONFIG"]).parent.parent / "skills"
                 source = root / name
