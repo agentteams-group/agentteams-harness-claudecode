@@ -1,6 +1,7 @@
 """Use the shared Matrix cursor and pending inbox for managed Workers."""
 import logging
 
+from leader_room_input import is_leader_intake, managed_leader_room_input, quiet_leader_result
 from task_coordination import include_task_rooms, requires_room_history
 from matrix_bridge import managed_rooms
 from worker_matrix_history import history_blocking
@@ -33,8 +34,14 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
                 return "task_notification", packet["task_id"]
             return "message", None
 
+    def leader_intake(room, raw):
+        if not permits_group(room, raw, rooms, member, transport, policy):
+            return False
+        return managed_leader_room_input(room, raw, own)
+
+    from bridge import permits_group
     receiver = RawWorkerSync(matrix, client, own, classify, observe,
-        event_types=("m.room.message", "org.agentteams.coordination"),
+        event_types=("m.room.message", "org.agentteams.coordination"), leader_intake=leader_intake,
         **({"observe_live": observe_live} if observe_live else {}))
     receiver.ready = ready
     snapshot, _ = receiver.poll(10000 if ready else 0)
@@ -49,7 +56,15 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
             if (room in busy_rooms or room not in joined or (history_blocking(snapshot, room, row)
                     and requires_room_history(row, own))):
                 continue
-            event = admitted({**row["input"], "event_id": row["event_id"]}, room, rooms, member, agents, transport, policy)
+            if is_leader_intake(row):
+                raw = row["input"]
+                if not permits_group(room, raw, rooms, member, transport, policy):
+                    continue
+                event = {"_leader_intake": True, "body": raw["content"]["body"], "room_id": room,
+                         "sender": raw["sender"], "event_id": row["event_id"],
+                         "carrier": raw["content"].get("com.agentteams.trace") or {}}
+            else:
+                event = admitted({**row["input"], "event_id": row["event_id"]}, room, rooms, member, agents, transport, policy)
             if not event or event.get("control"):
                 continue
             if row.get("promoted_for"):
@@ -94,6 +109,8 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
 
 def deliver_message(client, matrix, claim, event, own, answer):
     identity = claim["identity"]
+    if event.get("_leader_intake") and quiet_leader_result(answer):
+        return matrix.message_complete(identity)
 
     def bind(checkpoint):
         saved = matrix.message_checkpoint(identity, checkpoint)
