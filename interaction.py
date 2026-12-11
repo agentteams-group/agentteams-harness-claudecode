@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import sys
@@ -12,6 +13,8 @@ from urllib.parse import quote
 
 from runtime_observability import redact
 from run_progress import progress_text, progress_value
+
+logger = logging.getLogger(__name__)
 
 
 def report_task_stop(identity):
@@ -52,6 +55,9 @@ class MatrixTurn:
         self.cursor = data.get("cursor")
         self.pending, self.messages, self.fragments = {}, {}, {}
         self.tools = {}
+        self.supplement_id = None
+        self.block_segments = {}
+        self.feedback_inputs = set()
         self.segment = 0
         self.serial = 0
         self.permission_sequence = 0
@@ -100,6 +106,8 @@ class MatrixTurn:
             block = {**block, "content": progress_text(block.get("content", ""))}
         content = {"body": progress_text(body), "org.agentteams.run": {
             "version": "1", "run_id": self.run, "blocks": [block]}}
+        if supplement := self.block_segments.setdefault(key, self.supplement_id):
+            content["org.agentteams.run"]["supplement_event_id"] = supplement
         original = self.messages.get(key)
         self.serial += 1
         if original:
@@ -149,6 +157,37 @@ class MatrixTurn:
 
         await query_user_input(native, native_id, prompt)
         self.seen.add(eid)
+
+    def continue_after(self, eid, text):
+        if self.hidden or eid in self.feedback_inputs:
+            return
+        self.feedback_inputs.add(eid)
+        self.supplement_id = eid
+        asyncio.create_task(self.feedback(eid, text))
+
+    async def feedback(self, eid, text):
+        from runtime_feedback import continuation_content, generate_feedback
+        try:
+            states = [block["status"] for block in list(self.tools.values())[-4:]]
+            answer = await generate_feedback(self.event.get("body", ""), text, states)
+            if answer:
+                await self.send(continuation_content(self.run, eid, answer), f"claudecode:{self.run}:supplement:{eid}")
+        except (OSError, ValueError, RuntimeError):
+            logger.warning("Matrix supplement feedback was unavailable")
+
+    async def check_supplement_feedback(self):
+        if self.hidden or not self.session:
+            return
+        from native_handoff import persisted_supplement
+        for eid, native_id in list(self.steers.items()):
+            if eid in self.feedback_inputs:
+                continue
+            item = self.data["steers"][eid]
+            try:
+                await asyncio.to_thread(persisted_supplement, self.session, native_id, eid, item)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            self.continue_after(eid, item["body"])
 
     async def query(self, native, prompt):
         native_id = str(uuid.uuid4())
@@ -457,6 +496,7 @@ class MatrixTurn:
                         },
                     }
                 self.data["steers"][eid]["status"] = "consumed"
+                self.continue_after(eid, item["body"])
                 self.data["events"][eid] = {"delivered": True, "control": True}
                 self.steers.pop(eid)
                 self.save()
@@ -475,6 +515,7 @@ class MatrixTurn:
         next_check = 0
         while True:
             await self.poll(native)
+            await self.check_supplement_feedback()
             if self.task_identity and not self.group:
                 await self.start_group()
             if self.group:
@@ -508,6 +549,7 @@ class MatrixTurn:
     async def stream(self, event):
         kind, index = event.get("type"), event.get("index")
         if kind == "message_start":
+            await self.check_supplement_feedback()
             self.segment += 1
         elif kind == "content_block_start":
             block = event.get("content_block") or {}

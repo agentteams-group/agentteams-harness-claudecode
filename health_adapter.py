@@ -112,16 +112,21 @@ def main():
     parser.add_argument("--configuration", action="store_true")
     parser.add_argument("--readiness", action="store_true")
     parser.add_argument("--autonomous-check", action="store_true")
+    parser.add_argument("--supplement-feedback", action="store_true")
     args = parser.parse_args()
-    if args.autonomous_check:
-        from autonomous_checks import run_model_command
+    if args.autonomous_check or args.supplement_feedback:
 
         def patrol_configuration():
             base, key, model, wire = configuration()
             upstream = os.getenv("AGENTTEAMS_CLAUDE_UPSTREAM_API", "anthropic")
             return base, key, model, {"anthropic": wire, "responses": "responses"}[upstream]
 
-        run_model_command(patrol_configuration)
+        if args.supplement_feedback:
+            from runtime_feedback import run_feedback_command
+            run_feedback_command(patrol_configuration)
+        else:
+            from autonomous_checks import run_model_command
+            run_model_command(patrol_configuration)
         return
     if args.readiness:
         try:
