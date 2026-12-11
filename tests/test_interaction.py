@@ -14,6 +14,9 @@ from interaction import MatrixTurn
 
 class InteractionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        feedback = patch("runtime_feedback.generate_feedback", new=AsyncMock(return_value=""))
+        self.feedback = feedback.start()
+        self.addCleanup(feedback.stop)
         self.sent = []
         self.matrix = Mock()
         def send(room, content, transaction):
@@ -28,6 +31,24 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         self.save = Mock()
         self.turn = MatrixTurn(self.matrix, self.record, self.event, self.data, self.save)
         self.native = Mock(interrupt=AsyncMock(), query=AsyncMock())
+
+    async def test_native_supplement_marks_only_new_progress_and_publishes_model_text(self):
+        self.feedback.return_value = "好的，我会查看当前路径。"
+        await self.turn.tool("original", "Bash", {"command": "sleep 10"}, "running")
+        self.turn.session = "native-session"
+        await self.turn.send_supplement(self.native, "$more", "@human:at", "只看当前路径")
+        with patch("native_handoff.persisted_supplement", side_effect=[RuntimeError("pending"), (Path("/native"), {})]):
+            await self.turn.check_supplement_feedback()
+            self.assertIsNone(self.turn.supplement_id)
+            await self.turn.check_supplement_feedback()
+        await self.turn.tool("original", "Bash", {}, "succeeded")
+        await self.turn.tool("next", "Bash", {"command": "pwd"}, "running")
+        await asyncio.sleep(0)
+        cards = [content.get("m.new_content", content)["org.agentteams.run"] for _, content, _ in self.sent]
+        self.assertEqual(next(card for card in cards if card.get("supplement_ack"))["blocks"][0]["text"],
+                         "好的，我会查看当前路径。")
+        self.assertNotIn("supplement_event_id", next(card for card in cards if card["blocks"][0].get("status") == "succeeded"))
+        self.assertEqual(cards[-1]["supplement_event_id"], "$more")
 
     def raw(self, content, sender="@human:at", event_id="$answer"):
         return {"type": "m.room.message", "event_id": event_id, "sender": sender, "content": content}
