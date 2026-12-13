@@ -116,7 +116,11 @@ def serve(context):
             elif task_only:
                 raise ValueError("Only the Task tool is available in this phase")
             else:
-                options = {"room_reply": (context["sourceRoom"], context["sourceEvent"])} if context.get("leaderIntake") else {}
+                options = {}
+                if params.get("name") == "artifact" and (outbox := context.get("artifactOutbox")):
+                    options = {"room_reply": (context["sourceRoom"], context["sourceEvent"]), "outbox": Path(outbox)}
+                elif context.get("leaderIntake"):
+                    options = {"room_reply": (context["sourceRoom"], context["sourceEvent"])}
                 response = server.handle_request(req, **options)
         except (KeyError, OSError, ValueError) as error:
             response = {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32603, "message": str(error)}}

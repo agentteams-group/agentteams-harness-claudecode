@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 
 import yaml
 from bridge_state import atomic_write
-from matrix_bridge import (changed_outbox_files, managed_rooms, managed_matrix_event,
+from matrix_bridge import (changed_outbox_transactions, managed_rooms, managed_matrix_event,
                            materialize_attachment, reply_mention_user_ids, snapshot_outbox, workspace_output_path)
 from matrix_channel import MatrixClient
 from runtime_observability import event as trace
@@ -267,6 +267,8 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         if output_directory:
             workspace = Path(output_directory)
         workspace.mkdir(parents=True, exist_ok=True)
+        if not packet and eid.startswith("$"):
+            task["artifactOutbox"] = str(workspace.resolve() / "outbox")
         before = snapshot_outbox(workspace)
         body = event["body"]
         if slot.get("stage") == "refresh":
@@ -350,7 +352,8 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
             answer = leader_result(answer)
         slot["answer"] = answer
         if not output_directory:
-            slot["outputs"] = changed_outbox_files(workspace, before)
+            slot["output_transactions"] = changed_outbox_transactions(workspace, before, room, eid)
+            slot["outputs"] = list(slot["output_transactions"])
         if delivery.get("acknowledgements"):
             state.data["deliveryContext"] = native({"operation": "ack_delivery_context", "middle": middle,
                                                    "acknowledgements": delivery["acknowledgements"]})
@@ -399,7 +402,8 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         saved = matrix.message_save_reply(claim["identity"], answer)
         deliver_message(client, matrix, saved, event, record["member"]["matrixUserId"], answer)
     for output in slot.get("outputs", []):
-        file_id = client.send_file(room, workspace_output_path(message_workspace(state.workspace, room, slot), output), eid, eid + ":file:" + output)
+        txn = slot.get("output_transactions", {}).get(output, eid + ":file:" + output)
+        file_id = client.send_file(room, workspace_output_path(message_workspace(state.workspace, room, slot), output), eid, txn)
         if not file_id.startswith("$"):
             raise RuntimeError("Matrix did not acknowledge the saved file")
     slot["delivered"] = True
