@@ -196,7 +196,14 @@ def admitted(raw, room, rooms, member, agents, transport, deny):
         if not parsed:
             return None
         event = parsed[2]
-        if parsed[0] == "control" or event.get("body", "").split(" ", 1)[0] in {"/approve", "/reject", "/answer", "/cancel", "/steer"}:
+        wire = event.get("execution_control")
+        if (personal and isinstance(wire, dict) and wire.get("action") == "steer"
+                and wire.get("agent_id") == own and isinstance(wire.get("run_id"), str)
+                and wire["run_id"].startswith("$") and "com.agentteams.answer" not in content):
+            # The live turn polls controls separately. The inbox owns any unclaimed supplement.
+            event.pop("execution_control")
+            event["_promoted_control"] = True
+        elif parsed[0] == "control" or event.get("body", "").split(" ", 1)[0] in {"/approve", "/reject", "/answer", "/cancel", "/steer"}:
             event["control"] = True
     return {**event, "event_id": event_id, "room_id": room, "sender": sender,
             "carrier": content.get("com.agentteams.trace") or {}}
@@ -458,6 +465,8 @@ def poll(state, ready, running=None):
     if worker:
         scan_args = (client, record, transport, rooms, agents, ready, admitted, state.data["events"])
         options = {"busy_rooms": running} if running else {}
+        if state.data.get("steers"):
+            options["steers"] = state.data["steers"]
         if (role_of(record) == "leader" and (room := team.get("teamRoomId"))
                 and (inputs := getattr(state, "prompt_inputs", None)) is not None):
             options["observe_live"] = lambda since, payload: inputs.observe(since, payload, room)
@@ -507,7 +516,8 @@ def poll(state, ready, running=None):
             continue
         inputs = []
         for raw in view.get("timeline", {}).get("events", []):
-            if state.data["events"].get(raw.get("event_id"), {}).get("delivered"):
+            eid = raw.get("event_id")
+            if state.data["events"].get(eid, {}).get("delivered") or eid in state.data.get("steers", {}):
                 continue
             event = admitted(raw, room, rooms, member, agents, transport, record["desired"].get("channelPolicy") or {})
             if event and not event.get("control"):

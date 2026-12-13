@@ -235,6 +235,31 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         self.native.interrupt.assert_awaited_once()
         self.assertTrue(self.turn.stopped)
 
+    async def test_rejection_before_native_read_leaves_steer_for_the_inbox(self):
+        self.turn.direct = True
+        self.native.query.side_effect = RuntimeError("closed")
+        raw = self.raw({"body": "more", "com.agentteams.control": {
+            "action": "steer", "run_id": "$source", "agent_id": "@cc:at"}}, event_id="$late")
+        await self.turn.handle("!dm:at", raw, self.native)
+        self.assertNotIn("$late", self.data["steers"])
+        self.assertNotIn("$late", self.data["events"])
+        self.assertFalse(self.turn.steers)
+        group = self.turn.group = Mock()
+        steer = {"action": "steer", "event_id": "$group", "body": "more", "sender": "@admin:at"}
+        group.poll.return_value = [steer]
+        await self.turn.poll_group(self.native)
+        group.settle.assert_called_once_with(steer, "rejected", "run_ending")
+        self.assertFalse(self.turn.group_inputs)
+
+    async def test_lost_response_after_native_read_does_not_requeue(self):
+        async def read_then_fail(source):
+            await anext(source)
+            raise TimeoutError()
+        self.native.query.side_effect = read_then_fail
+        with self.assertRaises(TimeoutError):
+            await self.turn.send_supplement(self.native, "$unknown", "@human:at", "more", allow_queue=True)
+        self.assertEqual(self.data["steers"]["$unknown"]["status"], "pending")
+
     async def test_control_scan_does_not_advance_the_main_inbox(self):
         self.data["cursor"] = "main-cursor"
         self.matrix.sync.return_value = {"next_batch": "control-cursor", "rooms": {"join": {"!dm:at": {

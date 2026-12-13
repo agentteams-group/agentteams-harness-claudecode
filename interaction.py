@@ -31,11 +31,21 @@ def report_task_stop(identity):
             and result["task"].get("resultStatus") == "BLOCKED")
 
 
-async def query_user_input(native, native_id, prompt):
+async def query_user_input(native, native_id, prompt, *, allow_queue=False):
+    read = False
     async def source():
+        nonlocal read
+        read = True
         yield {"type": "user", "uuid": native_id, "message": {"role": "user",
             "content": prompt}, "parent_tool_use_id": None}
-    await native.query(source())
+    try:
+        await native.query(source())
+    except Exception:
+        # After the SDK reads the input, a transport failure cannot prove rejection.
+        if read or not allow_queue:
+            raise
+        return False
+    return True
 
 
 class TurnStopped(RuntimeError):
@@ -144,7 +154,7 @@ class MatrixTurn:
         self.group = await asyncio.to_thread(GroupRun.start, "claudecode", self.room,
             self.event.get("sender"), self.run, request=lambda *args: self.matrix.request(*args, timeout=5), **scope)
 
-    async def send_supplement(self, native, eid, sender, body, task_input=False):
+    async def send_supplement(self, native, eid, sender, body, task_input=False, *, allow_queue=False):
         from native_handoff import supplement_text
 
         self.prompt_origin_revoked = True
@@ -155,7 +165,12 @@ class MatrixTurn:
             "sender": sender, "native_uuid": native_id, "status": "pending", "task_supplement": task_input}
         self.save()
 
-        await query_user_input(native, native_id, prompt)
+        if not await query_user_input(native, native_id, prompt, allow_queue=allow_queue):
+            self.steers.pop(eid)
+            self.data["steers"].pop(eid)
+            self.save()
+            if eid in self.group_inputs:
+                await asyncio.to_thread(self.group.settle, self.group_inputs.pop(eid), "rejected", "run_ending")
         self.seen.add(eid)
 
     def continue_after(self, eid, text):
@@ -224,7 +239,7 @@ class MatrixTurn:
                 await native.interrupt()
             else:
                 self.group_inputs[eid] = control
-                await self.send_supplement(native, eid, control["sender"], control["body"])
+                await self.send_supplement(native, eid, control["sender"], control["body"], allow_queue=True)
 
     async def receipt(self, request, status):
         if request["kind"] == "tool_approval":
@@ -433,7 +448,8 @@ class MatrixTurn:
                     if not await asyncio.to_thread(admit_native_supplement, matrix, matrix_event_key(room, eid)):
                         self.seen.add(eid)
                         return
-                await self.send_supplement(native, eid, sender, body, task_input)
+                await self.send_supplement(native, eid, sender, body, task_input,
+                                           allow_queue=self.direct and "com.agentteams.control" in content)
                 return  # A stdin write is not the native input-consumption receipt.
             else:
                 return

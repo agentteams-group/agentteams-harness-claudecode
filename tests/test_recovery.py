@@ -15,6 +15,42 @@ import turn
 
 
 class WorkerRegression(unittest.TestCase):
+    def test_late_direct_steer_is_normal_work_unless_already_taken(self):
+        import worker_sync
+        room, own = "!dm:test", "@worker:test"
+        member = {"member": {"matrixUserId": own}, "desired": {}}
+        wire = {"action": "steer", "agent_id": own, "run_id": "$original"}
+        raw = {"type": "m.room.message", "sender": "@sender:test",
+               "content": {"msgtype": "m.text", "body": "more", "com.agentteams.control": wire}}
+        with patch("worker_sync.WorkerMatrix") as worker, patch("worker_sync.RawWorkerSync") as receiver, \
+                patch("worker_sync.managed_rooms", return_value={room}), \
+                patch("task_coordination.controller_json", return_value={}):
+            matrix = worker.return_value
+            matrix.pending.return_value = [{"event_id": "$extra", "room_id": room, "intent": "message", "input": raw}]
+            matrix.message_claim.return_value = {"recovery": "resume", "identity": "extra", "execution": {}}
+            def poll(_):
+                receiver.call_args.args[4]({})
+                return {"state": {"rooms": {}}}, {}
+            receiver.return_value.poll.side_effect = poll
+            args = (Mock(), member, {"dm": {"policy": "open"}}, {room: "personal"}, set(), True, bridge.admitted)
+            self.assertFalse(worker_sync.scan(*args, {}, busy_rooms={room})[1])
+            classify = receiver.call_args.args[3]
+            event = {**raw, "event_id": "$extra"}
+            self.assertEqual(classify(room, event), ("message", None))
+            for changes in ({"action": "stop"}, {"agent_id": "@other:test"}, {"run_id": ""}):
+                with patch.dict(wire, changes):
+                    self.assertIsNone(classify(room, event))
+            self.assertFalse(worker_sync.scan(*args, {}, steers={"$extra": {"status": "pending"}})[1])
+            matrix.message_claim.assert_not_called()
+            consumed = {"$extra": {"delivered": True, "control": True}}
+            self.assertFalse(worker_sync.scan(*args, consumed)[1])
+            matrix.message_cancel.assert_called_once_with("extra")
+            _, pending, _ = worker_sync.scan(*args, {})
+            self.assertEqual(len(pending), 1)
+            followup = pending[0][0]
+            self.assertEqual((followup["event_id"], followup["body"]), ("$extra", "more"))
+            self.assertNotIn("execution_control", followup)
+
     def test_only_next_message_in_a_room_consumes_attempt_budget(self):
         import worker_sync
         member = {"member": {"matrixUserId": "@worker:test"}, "desired": {}}
