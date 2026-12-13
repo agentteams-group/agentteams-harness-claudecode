@@ -13,7 +13,7 @@ from worker_matrix_raw import RawWorkerSync, publish_raw_saved
 log = logging.getLogger(__name__)
 
 
-def scan(client, record, transport, rooms, agents, ready, admitted, events, *, busy_rooms=(), observe_live=None):
+def scan(client, record, transport, rooms, agents, ready, admitted, events, *, busy_rooms=(), observe_live=None, steers=None):
     member = record["member"]
     own = member["matrixUserId"]
     matrix = WorkerMatrix("claudecode", device_delivery=True)
@@ -67,6 +67,17 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
                 event = admitted({**row["input"], "event_id": row["event_id"]}, room, rooms, member, agents, transport, policy)
             if not event or event.get("control"):
                 continue
+            if event.get("_promoted_control"):
+                eid = row["event_id"]
+                previous = (steers or {}).get(eid, {})
+                if previous.get("status") == "pending":
+                    continue
+                slot = events.get(eid, {})
+                if previous.get("status") == "consumed" or (slot.get("delivered") and slot.get("control")):
+                    claim = matrix.message_claim(matrix_event_key(room, eid))
+                    if claim["recovery"] == "resume" and not claim["execution"].get("checkpoint"):
+                        matrix.message_cancel(claim["identity"])
+                    continue
             if row.get("promoted_for"):
                 event["_promoted_control"] = True
             packet = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination") or {}
