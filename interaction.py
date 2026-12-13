@@ -55,7 +55,8 @@ class TurnStopped(RuntimeError):
 
 
 class MatrixTurn:
-    def __init__(self, matrix, record, event, data, save, *, managed_message=False, backup_input=None):
+    def __init__(self, matrix, record, event, data, save, *, managed_message=False, backup_input=None, workspace=None):
+        self.workspace = workspace
         self.matrix, self.record, self.event = matrix, record, event
         self.data, self.save = data, save
         self.backup_input = backup_input
@@ -131,7 +132,7 @@ class MatrixTurn:
             self.outcome = status
         if self.direct:
             await self.send({"body": status, "com.agentteams.execution": {
-                "run_id": self.run, "status": status, "capabilities": ["stop", "steer"]}},
+                "run_id": self.run, "status": status, "capabilities": ["stop", "steer", "steer_media"]}},
                 f"claudecode:{self.context}:execution:{status}")
 
     async def start(self):
@@ -152,7 +153,14 @@ class MatrixTurn:
         from group_matrix import GroupRun
         scope = {"task": self.task_identity} if self.task_identity else {}
         self.group = await asyncio.to_thread(GroupRun.start, "claudecode", self.room,
-            self.event.get("sender"), self.run, request=lambda *args: self.matrix.request(*args, timeout=5), **scope)
+            self.event.get("sender"), self.run, steer_media=True, request=lambda *args: self.matrix.request(*args, timeout=5), **scope)
+
+    async def attachment_prompt(self, event):
+        from matrix_bridge import materialize_attachment
+
+        prompt, _ = await asyncio.to_thread(materialize_attachment, {**event, "room_id": self.room},
+                                            self.matrix, self.workspace, 25 * 1024 * 1024)
+        return prompt
 
     async def send_supplement(self, native, eid, sender, body, task_input=False, *, allow_queue=False):
         from native_handoff import supplement_text
@@ -238,8 +246,15 @@ class MatrixTurn:
                 await self.close("cancelled")
                 await native.interrupt()
             else:
+                body = control["body"]
+                if control.get("kind") in {"image", "file"}:
+                    try:
+                        body = await self.attachment_prompt(control)
+                    except (OSError, RuntimeError, ValueError):
+                        await asyncio.to_thread(self.group.settle, control, "rejected", "run_ending")
+                        continue
                 self.group_inputs[eid] = control
-                await self.send_supplement(native, eid, control["sender"], control["body"], allow_queue=True)
+                await self.send_supplement(native, eid, control["sender"], body, allow_queue=True)
 
     async def receipt(self, request, status):
         if request["kind"] == "tool_approval":
@@ -436,6 +451,17 @@ class MatrixTurn:
                 await self.close("cancelled")
                 await native.interrupt()
             elif isinstance(body, str) and body.strip():
+                if content.get("msgtype") in {"m.image", "m.file"}:
+                    from matrix_channel import matrix_events
+                    batch = {"rooms": {"join": {room: {"timeline": {"events": [raw]}}}}}
+                    events = matrix_events(batch, {room: "personal"}, self.own)
+                    if not events:
+                        return
+                    try:
+                        body = await self.attachment_prompt(events[0])
+                    except (OSError, RuntimeError, ValueError):
+                        self.seen.add(eid)  # Leave it for ordinary inbox delivery.
+                        return
                 # Save the supplementary input before handing it to the native process.
                 if task_input:
                     from worker_matrix_state import WorkerMatrix

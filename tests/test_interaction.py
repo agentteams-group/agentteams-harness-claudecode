@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -214,6 +215,36 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
             self.assertLess(len(json.dumps(content).encode()), 65536)
             self.assertNotIn("private-key", json.dumps(content))
         self.assertEqual(fields["api_key"], "private-key")
+
+    async def test_media_controls_use_the_same_workspace_and_native_receipts(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.turn.workspace = Path(root)
+            self.turn.direct = True
+            self.matrix.download_media.return_value = (b"png", "image/png")
+            content = {"msgtype": "m.image", "body": "check the label", "filename": "sample.png",
+                       "url": "mxc://at/photo", "com.agentteams.control": {
+                           "action": "steer", "run_id": "$source", "agent_id": "@cc:at"}}
+            await self.turn.handle("!dm:at", self.raw(content, event_id="$photo"), self.native)
+            msg = await anext(self.native.query.await_args.args[0])
+            self.assertIn("check the label", msg["message"]["content"])
+            self.assertIn("sample.png", msg["message"]["content"])
+            self.assertEqual(next(Path(root).rglob("*.png")).read_bytes(), b"png")
+            self.assertNotIn("$photo", self.data["events"])
+            group = self.turn.group = Mock()
+            control = {"action": "steer", "event_id": "$file", "body": "read it", "kind": "file",
+                       "sender": "@admin:at", "filename": "report.txt", "mxc_url": "mxc://at/file"}
+            group.poll.return_value = [control]
+            self.matrix.download_media.return_value = (b"report", "text/plain")
+            await self.turn.poll_group(self.native)
+            sent = await anext(self.native.query.await_args.args[0])
+            self.assertIn("report.txt", sent["message"]["content"])
+            group.settle.assert_not_called()
+            self.matrix.download_media.side_effect = OSError("missing")
+            failed = {**control, "event_id": "$failed"}
+            group.poll.return_value = [failed]
+            await self.turn.poll_group(self.native)
+            group.settle.assert_called_once_with(failed, "rejected", "run_ending")
+            self.assertEqual(self.native.query.await_count, 2)
 
     async def test_controls_use_native_interrupt_and_steer_and_check_run(self):
         self.turn.direct = True
