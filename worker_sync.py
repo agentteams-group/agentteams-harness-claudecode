@@ -120,6 +120,15 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
 
 def deliver_message(client, matrix, claim, event, own, answer):
     identity = claim["identity"]
+    packet = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination") or {}
+    if packet.get("kind") == "main_task_ready" and answer.strip() == "NO_REPLY":
+        # Retry the saved delivery, never replay inference after an uncertain RPC.
+        from task_recovery import RecoveryUnavailable
+        status = matrix.recovery.request("POST", "coordination/events/" + packet["id"] + "/phase",
+            {"action": "retry", "native_event_id": event["event_id"], "process_id": identity["process_id"]})
+        if not any(status.get(k) is True for k in ("settled", "retry_queued", "reused", "replaced", "failed")):
+            raise RecoveryUnavailable("Task closure has no confirmed disposition")
+        return matrix.message_complete(identity)
     if event.get("_leader_intake") and quiet_leader_result(answer):
         return matrix.message_complete(identity)
 

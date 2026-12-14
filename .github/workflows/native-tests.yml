@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: agentscope-ai/AgentTeams
-          ref: b4de7e7799a83a2ab72b5642cd4c7fe401c5768a
+          ref: 34f54652fecb6878556698509779856f839673fd
           path: core
       - name: Check out the pinned Matrix transport
         run: git -C core submodule update --init deepseek-harness

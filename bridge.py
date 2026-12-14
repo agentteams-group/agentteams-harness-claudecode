@@ -1,5 +1,7 @@
 """Managed Claude Code member. Keep Matrix delivery separate from inference."""
 import asyncio
+from contextlib import nullcontext
+from context_control import session_scope, start_context
 import hashlib
 import threading
 import json
@@ -168,7 +170,7 @@ def admitted(raw, room, rooms, member, agents, transport, deny):
     own = member["matrixUserId"]
     sender, event_id = raw.get("sender"), raw.get("event_id")
     event_type = raw.get("type")
-    if not sender or not event_id or raw.get("unsigned", {}).get("redacted_because"):
+    if not sender or not event_id or (raw.get("unsigned") or {}).get("redacted_because"):
         return None
     if event_type != "m.room.message" and not (
         event_type == "org.agentteams.coordination" and "org.agentteams.coordination" in (raw.get("content") or {})
@@ -225,9 +227,22 @@ def message_workspace(root, room, slot):
     return root
 
 
+def creation_hint(task):
+    sources = task.get("sources")
+    if not sources or task.get("role") not in {"leader", "manager", "team_leader"}:
+        return ""
+    if len(sources) == 1:
+        return "For task create, the framework binds this message automatically. Omit inputId and relatedInputIds. Never reuse earlier turns' references."
+    refs = [{key: source[key] for key in ("inputId", "eventId")} for source in sources]
+    return ("For task create, select the original request's inputId only from these current inputs. "
+            "Use relatedInputIds only for amendments to that request.\n[Task input references]\n" + json.dumps(refs))
+
+
 def execute(state, client, record, provider, event, agents, *, matrix=None, claim=None):
-    while execute_input(state, client, record, provider, event, agents, matrix, claim):
-        pass  # The Controller supplied a newer verified input frontier.
+    control = getattr(state, "context_control", None)
+    with control.turn(event["room_id"]) if control and not event.get("coordination_session") else nullcontext():
+        while execute_input(state, client, record, provider, event, agents, matrix, claim):
+            pass  # The Controller supplied a newer verified input frontier.
 
 
 def execute_input(state, client, record, provider, event, agents, matrix, claim):
@@ -240,8 +255,7 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
     if slot and (slot.get("stage") == "failed" or (slot.get("delivered") and not claim)):
         return
     require_unencrypted_room(client, room)
-    scope = json.dumps([record["member"]["matrixUserId"], role_of(record),
-                        (record.get("team") or {}).get("name"), room, event.get("coordination_session")])
+    scope = session_scope(record, role_of(record), room, event.get("coordination_session"))
     packet = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination") or {}
     phase = packet.get("kind") in {"handoff", "task_submitted", "main_task_ready"}
     if slot is None:
@@ -279,7 +293,7 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         before = snapshot_outbox(workspace)
         body = event["body"]
         if slot.get("stage") == "refresh":
-            body = "\n".join(f"[Message {f['eventId']}] [{f['inputId']}]\n{f['body']}" for f in slot["refreshedInputs"])
+            body = "\n".join(f"[Message {f['eventId']}]\n{f['body']}" for f in slot["refreshedInputs"])
         if event.get("kind") in {"file", "image"}:
             body, _ = materialize_attachment(event, client, workspace, 25 * 1024 * 1024)
         middle = state.data.get("deliveryContext", {})
@@ -287,10 +301,11 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         if role_of(record) == "manager" and os.getenv("AGENTTEAMS_CONTROLLER_URL") and not packet:
             delivery = native({"operation": "delivery_context", "room": room, "middle": middle, "inputText": body})
         task["actor"] = record["member"]["matrixUserId"]
-        facts = {k: task[k] for k in ("fact", "sources", "roster") if task.get(k)}
+        facts = {k: task[k] for k in ("fact", "roster") if task.get(k)}
         if task.get("context"):
             facts["context"] = native({"operation": "model_context", "context": task["context"]})
-        prompt = "\n".join([*delivery.get("facts", []), *([json.dumps(facts, ensure_ascii=False)] if facts else []), body])
+        hints = [*delivery.get("facts", []), json.dumps(facts, ensure_ascii=False) if facts else "", creation_hint(task)]
+        prompt = "\n".join([*(hint for hint in hints if hint), body])
         if event.get("_leader_intake"):
             from leader_room_input import triage_prompt
             prompt = triage_prompt(room, eid, prompt)
@@ -372,7 +387,7 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         state.save()
     if phase and slot.get("stage") in {"inference", "retry_phase"}:
         status = native({"operation": "admit_event", "eventId": packet["id"], "nativeEventId": eid, "action": "retry"})
-        if not (status.get("settled") or status.get("retry_queued") or status.get("replaced")):
+        if not any(status.get(k) is True for k in ("settled", "retry_queued", "reused", "replaced", "failed")):
             raise RuntimeError("Coordination phase has no confirmed retry or completion")
         slot.update(stage="reconciled", delivered=True)
         state.save()
@@ -441,6 +456,7 @@ def start_room(running, room, target, *args, **kwargs):
 def poll(state, ready, running=None):
     state.refresh()
     record, transport, provider = load_member(state.config)
+    state.context_member = (record, transport, provider)
     member = record["member"]
     if not state.registered_start and role_of(record) != "manager" and os.getenv("AGENTTEAMS_CONTROLLER_URL"):
         WorkerMatrix("claudecode").start()
@@ -539,6 +555,7 @@ def main():
     ready = False
     failures = 0
     running = {}
+    server = start_context(state, role_of, message_workspace)
     try:
         while True:
             for room, thread in list(running.items()):
@@ -557,6 +574,9 @@ def main():
                 trace("matrix.retry_scheduled", attempt=failures, retry_in_seconds=delay)
                 time.sleep(delay)
     finally:
+        if server:
+            server.shutdown()
+            server.server_close()
         for thread in running.values():
             thread.join()
 

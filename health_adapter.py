@@ -26,7 +26,8 @@ def configuration():
             return native_configuration(home)
         key_env = doc.get("credentials", {}).get("gatewayKeyEnv", "AGENTTEAMS_WORKER_GATEWAY_KEY")
         key = os.getenv(key_env, "").strip() or binding.get("gatewayKey", "")
-        return binding["gatewayUrl"], key, binding["model"], WIRE
+        wire = {"anthropic": WIRE, "responses": "responses"}[os.getenv("AGENTTEAMS_CLAUDE_UPSTREAM_API", "anthropic")]
+        return binding["gatewayUrl"], key, binding["model"], wire
     return native_configuration(home)
 
 
@@ -116,17 +117,12 @@ def main():
     args = parser.parse_args()
     if args.autonomous_check or args.supplement_feedback:
 
-        def patrol_configuration():
-            base, key, model, wire = configuration()
-            upstream = os.getenv("AGENTTEAMS_CLAUDE_UPSTREAM_API", "anthropic")
-            return base, key, model, {"anthropic": wire, "responses": "responses"}[upstream]
-
         if args.supplement_feedback:
             from runtime_feedback import run_feedback_command
-            run_feedback_command(patrol_configuration)
+            run_feedback_command(configuration)
         else:
             from autonomous_checks import run_model_command
-            run_model_command(patrol_configuration)
+            run_model_command(configuration)
         return
     if args.readiness:
         try:

@@ -55,9 +55,13 @@ class HealthContractTests(unittest.TestCase):
         self.native = self.home / 'native.json'
         self.native.write_text(json.dumps({'agents':{'defaults':{'model':{'primary':'private/selected-model'}}},
             'models':{'providers':{'private':{'baseUrl':self.server.base+'/tenant','apiKey':'fixture-key','api':'openai-completions'}}}}))
-        self.enterContext(patch.dict(os.environ, {'HOME':self.temp,'AGENTTEAMS_WORKER_HOME':self.temp,
+        self.enterContext(patch.dict(os.environ, {'AGENTTEAMS_CLAUDE_UPSTREAM_API':'anthropic','HOME':self.temp,'AGENTTEAMS_WORKER_HOME':self.temp,
             'TEAMHARNESS_RUNTIME_CONFIG':str(self.home / 'runtime/runtime.yaml'),'OPENCLAW_CONFIG_PATH':str(self.native),
             'TEST_MEMBER_KEY':'fixture-key','CODEX_AUTH_MODE':'gateway','QODER_MODEL_ROUTE':'gateway'}))
+
+    def test_health_uses_the_same_responses_route_as_the_agent(self):
+        with patch.dict(os.environ, AGENTTEAMS_CLAUDE_UPSTREAM_API="responses"):
+            self.assertEqual(adapter.configuration()[-1], "responses")
 
     def test_effective_binding_and_native_wire_are_used_without_agent_execution(self):
         result = adapter.check(adapter.configuration())

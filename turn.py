@@ -16,6 +16,7 @@ from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, HookMatcher, R
 from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny, StreamEvent
 import yaml
 from opentelemetry import propagate, trace
+from context_control import remember_usage
 from telemetry import identity_attributes, model_requests, set_io, turn_span
 try:
     from autonomous_checks import tracks_native_activity
@@ -475,6 +476,7 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
 
 
 async def receive(client, interaction, watcher, span, refreshed, prompt, task):
+    last_usage = None
     try:
         if any(task.get(key) for key in ("review", "planning", "completion", "execution")) or (task.get("sources") and os.getenv("AGENTTEAMS_CONTROLLER_URL")):
             with anyio.fail_after(30):
@@ -519,6 +521,11 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                     reader.cancel()
                     with suppress(asyncio.CancelledError):
                         await reader
+            if isinstance(message, SystemMessage) and interaction:
+                if message.subtype == "status" and message.data.get("status") == "compacting":
+                    await interaction.compaction("running")
+                elif message.subtype == "compact_boundary":
+                    await interaction.compaction("succeeded")
             if isinstance(message, SystemMessage) and message.subtype == "init":
                 span.set_attribute("agentteams.session.id", message.data.get("session_id") or "")
                 span.set_attribute("langfuse.session.id", message.data.get("session_id") or "")
@@ -529,11 +536,21 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                         interaction.queue_promoted_receipt(interaction.session)
             if isinstance(message, StreamEvent) and interaction:
                 await interaction.stream(message.event)
+                if not message.parent_tool_use_id:
+                    # Responses streams finalize usage after the last assistant block.
+                    if message.event.get("type") == "message_start":
+                        last_usage = None
+                    elif last_usage and message.event.get("type") == "message_delta":
+                        last_usage = (last_usage[0], {**last_usage[1], **(message.event.get("usage") or {})})
             if isinstance(message, AssistantMessage):
+                if message.usage and not message.parent_tool_use_id:
+                    last_usage = (message.model, message.usage)
                 with trace.get_tracer("agentteams.claude-code").start_as_current_span("claude-code.model.response", attributes=identity_attributes()) as result_span:
                     result_span.set_attribute("gen_ai.response.model", message.model)
                     result_span.set_attribute("gen_ai.response.id", getattr(message, "message_id", None) or "")
             if isinstance(message, ResultMessage):
+                if interaction and last_usage:
+                    remember_usage(interaction, last_usage, message)
                 if interaction and interaction.promoted_control is True:
                     interaction.queue_promoted_receipt(message.session_id)
                 if interaction and interaction.group_stop and interaction.task_identity:
