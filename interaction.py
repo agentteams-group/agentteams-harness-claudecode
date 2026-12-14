@@ -66,6 +66,7 @@ class MatrixTurn:
         self.cursor = data.get("cursor")
         self.pending, self.messages, self.fragments = {}, {}, {}
         self.tools = {}
+        self.compaction_key = None
         self.supplement_id = None
         self.block_segments = {}
         self.feedback_inputs = set()
@@ -91,8 +92,8 @@ class MatrixTurn:
         self.group_stop = None
         self.group_inputs = {}
         self.group_confirmed = []
-        self.hidden = (event.get("_leader_intake") is True or
-            (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest")
+        self.scheduled_digest = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest"
+        self.hidden = event.get("_leader_intake") is True or self.scheduled_digest
         channel = record.get("desired", {}).get("channels", {}).get("matrix", {})
         self.tools_visible = not channel.get("filter_tool_messages", record.get("matrix", {}).get("transport", {}).get("filter_tool_messages", False))
         team = record.get("team") or {}
@@ -310,7 +311,8 @@ class MatrixTurn:
                 self.save()
 
     async def permission(self, name, fields, call_id):
-        if self.stopped:
+        # Background reminders cannot wait on an interactive approval in the user's room.
+        if self.stopped or self.scheduled_digest:
             return False
         self.permission_sequence += 1
         request_id = "claude-" + hashlib.sha256(f"{self.context}:{call_id}:{self.permission_sequence}".encode()).hexdigest()
@@ -573,8 +575,13 @@ class MatrixTurn:
                     await asyncio.Event().wait()
             await asyncio.sleep(0.5)
 
+    async def compaction(self, status):
+        key = self.compaction_key or "compact:" + uuid.uuid4().hex
+        self.compaction_key = key if status == "running" else None
+        await self.tool(key, "context_compaction", {}, status)
+
     async def tool(self, key, name, fields, status, result=None):
-        if not self.tools_visible:
+        if not self.tools_visible and name != "context_compaction":
             return
         block = {**self.tools.get(key, {}), "type": "tool_call", "tool_name": name, "tool_call_id": f"{self.context}:{key}",
                  "status": status}
@@ -617,6 +624,8 @@ class MatrixTurn:
             await self.resolve(key, status, False)
         if not terminal or self.terminal_sent:
             return
+        if self.compaction_key:
+            await self.compaction("failed")
         await self.flush_receipts()
         if self.group:
             for control in self.group_confirmed:

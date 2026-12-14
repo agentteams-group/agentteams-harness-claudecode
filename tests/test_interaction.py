@@ -74,6 +74,8 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
     async def test_scheduled_assistant_turn_has_no_progress_or_terminal_card(self):
         event = {**self.event, "_task_protocol_meta": {"teamharness_coordination": {"kind": "assistant_digest"}}}
         turn = MatrixTurn(self.matrix, self.record, event, self.data, self.save)
+        with patch.dict(os.environ, {"AGENTTEAMS_HITL_TIMEOUT_SECONDS": "0.01"}):
+            self.assertFalse(await turn.permission("Bash", {"command": "agt assistant context"}, "read"))
         await turn.tool("id", "github", {}, "running")
         await turn.close("completed", terminal=True)
         self.assertEqual(self.sent, [])

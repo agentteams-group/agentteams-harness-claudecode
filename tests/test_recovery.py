@@ -207,7 +207,7 @@ class WorkerRegression(unittest.TestCase):
         self.assertEqual([e["event_id"] for e in bridge.manager_inputs(events)], ["$one", "$two"])
 
     def test_preparation_timeout_redelivery_uses_same_event(self):
-        state, client = Mock(), Mock()
+        state, client = Mock(context_control=None), Mock()
         state.data = {"events": {}, "sessions": {}}
         event = {"event_id": "$input", "room_id": "!r:test", "body": "hello"}
         member = {"member": {"role": "manager", "matrixUserId": "@manager:test"}}
@@ -216,7 +216,7 @@ class WorkerRegression(unittest.TestCase):
              patch("bridge.subprocess.run", side_effect=[subprocess.TimeoutExpired("prepare", 60),
                    Mock(stdout='{"sources": []}')]) as prepare, patch("bridge.run_turn", return_value=("native", "ok")), \
              patch.dict(os.environ, AGENTTEAMS_PLUGIN_DIR=tmp):
-            state.workspace = Path(tmp)
+            state.workspace = Path(tmp) / "workspace"  # Isolate the parent receipt journal between runs.
             with self.assertRaises(subprocess.TimeoutExpired):
                 bridge.execute(state, client, member, {}, event, set())
             self.assertFalse(state.data["events"]["$input"].get("delivered"))
@@ -290,6 +290,47 @@ class WorkerRegression(unittest.TestCase):
             client.return_value.sync.assert_not_called()
             self.assertIs(execute.call_args.kwargs["matrix"], matrix)
             self.assertIs(execute.call_args.kwargs["claim"], claim)
+
+    def test_current_creation_references_only_belong_to_this_turn(self):
+        one = {"inputId": "first-ref", "eventId": "$one", "userId": "@human:test"}
+        two = {"inputId": "second-ref", "eventId": "$two", "userId": "@human:test"}
+        single = bridge.creation_hint({"role": "leader", "sources": [one]})
+        self.assertIn("Omit inputId", single)
+        self.assertNotIn("first-ref", single)
+        multiple = bridge.creation_hint({"role": "manager", "sources": [one, two]})
+        self.assertIn("first-ref", multiple)
+        self.assertIn("second-ref", multiple)
+        self.assertNotIn("@human", multiple)
+        self.assertFalse(bridge.creation_hint({"role": "worker", "sources": [one]}))
+
+    def test_silent_closure_retries_the_same_delivery_without_rerunning_inference(self):
+        import worker_sync
+        from task_recovery import RecoveryUnavailable
+        event = {"event_id": "$ready", "room_id": "!r", "body": "close",
+                 "_task_protocol_meta": {"teamharness_coordination": {"kind": "main_task_ready", "id": "a" * 32}}}
+        claim = {"identity": {"event_key": "key", "process_id": "p"}, "recovery": "resume"}
+        record = {"member": {"role": "leader", "matrixUserId": "@lead:test"}}
+        matrix, client, state = Mock(), Mock(), Mock()
+        saved = {**claim, "recovery": "deliver", "saved_result": "NO_REPLY"}
+        matrix.message_save_reply.return_value = saved
+        matrix.recovery.request.side_effect = [{"active": True}, {"retry_queued": True}, {"reused": True}]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENTTEAMS_PLUGIN_DIR=tmp), \
+             patch("bridge.require_unencrypted_room"), patch("bridge.subprocess.run", return_value=Mock(stdout="{}")), \
+             patch("bridge.run_turn", return_value=("session", "NO_REPLY")) as run, \
+             patch("worker_sync.publish_raw_saved") as publish:
+            state.workspace = Path(tmp)
+            state.data = {"events": {}, "sessions": {}}
+            with self.assertRaises(RecoveryUnavailable):
+                bridge.execute_input(state, client, record, {}, event, set(), matrix, claim)
+            matrix.message_complete.assert_not_called()
+            matrix.message_save_reply.assert_called_once_with(claim["identity"], "NO_REPLY")
+            for _ in range(2):
+                worker_sync.deliver_message(client, matrix, saved, event, "@lead:test", saved["saved_result"])
+            matrix.recovery.request.assert_called_with("POST", "coordination/events/" + "a" * 32 + "/phase",
+                {"action": "retry", "native_event_id": "$ready", "process_id": "p"})
+            self.assertEqual(matrix.message_complete.call_count, 2)
+            run.assert_called_once()
+            publish.assert_not_called()
 
     def test_restart_after_saving_a_quiet_receipt_does_not_publish_it(self):
         import worker_sync

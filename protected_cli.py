@@ -83,7 +83,8 @@ def protected_cli(options, plugin, workspace, *, event_id="", agent="", interact
         launcher.write_text("#!/bin/sh\nexec " + shlex.join(command) + ' "$@"\n')
         launcher.chmod(0o700)
         options.cli_path = launcher
-        options.mcp_servers["teamharness"]["env"].update(native_env)
+        if "teamharness" in options.mcp_servers:
+            options.mcp_servers["teamharness"]["env"].update(native_env)
         relay = (prompt_origin_relay(signer, agent, event_id, uid,
                     active=lambda: not interaction or not interaction.prompt_origin_revoked)
                  if event_id else nullcontext())
