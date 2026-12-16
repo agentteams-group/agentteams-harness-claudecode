@@ -203,6 +203,14 @@ class MemberTest(unittest.TestCase):
                     poll(state, True)
                 self.assertEqual(calls, ["sync", "sync"] if role == "manager" else ["start", "sync", "sync"])
 
+    def test_only_first_stale_matrix_snapshot_retries_immediately(self):
+        from task_recovery import RecoveryConflict
+        conflict = RecoveryConflict('{"message": "worker runtime state changed"}')
+        self.assertEqual(retry_delay(conflict, 1), 0)
+        self.assertGreaterEqual(retry_delay(conflict, 2), 1)
+        self.assertGreaterEqual(retry_delay(RecoveryConflict("execution changed"), 1), 1)
+        self.assertGreaterEqual(retry_delay(RuntimeError(str(conflict)), 1), 1)
+
     def test_matrix_retry_obeys_server_delay_and_permanent_failure(self):
         def error(status, body):
             return HTTPError("http://matrix", status, "fixture", {}, io.BytesIO(body))

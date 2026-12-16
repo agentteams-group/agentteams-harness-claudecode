@@ -7,7 +7,6 @@ import sys
 # TeamHarness and the SDK each ship a Python package named mcp. The stdio
 # process keeps their import namespaces independent.
 sys.path.insert(0, os.environ["AGENTTEAMS_PLUGIN_DIR"])
-from mcp import server
 from mcp.common import task_native
 from mcp.common.task_context import COORDINATION_PHASES
 
@@ -73,6 +72,8 @@ def pending_handoffs(result, confirmed):
 
 
 def serve(context):
+    from mcp import server
+
     closed = False
     task_only = any(context.get(key) for key in ("review", "planning", "completion", "execution"))
     for line in sys.stdin:

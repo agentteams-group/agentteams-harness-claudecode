@@ -23,6 +23,7 @@ from runtime_observability import event as trace
 from task_coordination import notification, IgnoredNotification
 from worker_matrix_raw import require_unencrypted_room
 from worker_matrix_state import WorkerMatrix
+from task_recovery import RecoveryConflict
 from worker_sessions import WorkerSessions
 from worker_runtime_config import WORKER_CONFIG_REFRESH_SECONDS, project, refresh_worker_snapshot
 
@@ -41,6 +42,14 @@ def mc(*args):
 
 
 def retry_delay(error, attempt):
+    # Poll again with a fresh snapshot after a concurrent ledger update.
+    if attempt == 1 and isinstance(error, RecoveryConflict):
+        try:
+            detail = json.loads(str(error))
+        except ValueError:
+            detail = None
+        if isinstance(detail, dict) and detail.get("message") == "worker runtime state changed":
+            return 0
     if not isinstance(error, (OSError, ValueError, RuntimeError, subprocess.SubprocessError)):
         # The SDK wraps its control-plane timeout in a plain Exception.
         if not isinstance(error.__cause__, TimeoutError):

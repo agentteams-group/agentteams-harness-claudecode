@@ -45,15 +45,32 @@ class TurnInteractionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(TimeoutError, "Native API request timed out"):
             await self.drive(stream, watch)
 
-    async def test_managed_room_starts_before_sdk_and_closes_on_startup_failure(self):
+    async def test_group_registration_overlaps_sdk_startup_and_finishes_on_failure(self):
+        connecting, registered = asyncio.Event(), asyncio.Event()
+
+        async def register(_turn):
+            await asyncio.wait_for(connecting.wait(), 2)
+            registered.set()
+
+        async def connect():
+            connecting.set()
+            await asyncio.wait_for(registered.wait(), 2)
+            raise RuntimeError("SDK startup failed")
+
+        with patch.object(MatrixTurn, "start_group", register):
+            with self.assertRaisesRegex(RuntimeError, "SDK startup failed"):
+                await self.drive(None, None, startup=connect)
+        self.assertTrue(registered.is_set())
+
+    async def test_managed_room_closes_on_startup_failure(self):
         group = Mock()
         with patch("group_matrix.GroupRun.start", return_value=group) as start:
             async def fail():
-                start.assert_called_once()
                 raise RuntimeError("SDK startup failed")
 
             with self.assertRaisesRegex(RuntimeError, "SDK startup failed"):
                 await self.drive(None, None, startup=fail)
+            start.assert_called_once()
             group.close.assert_called_once_with("failed")
 
     async def drive(self, stream, watch, approval_mode=None, mcp_mode=None, startup=None):
