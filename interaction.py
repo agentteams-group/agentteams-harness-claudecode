@@ -83,6 +83,7 @@ class MatrixTurn:
         self.current = None
         self.task_identity = event.get("task_execution")
         self.outcome = "failed"
+        self.replied = False
         self.terminal_sent = False
         self.managed_message = managed_message
         self.promoted_control = managed_message and event.get("_promoted_control") is True
@@ -128,9 +129,10 @@ class MatrixTurn:
         result = await self.send(content, f"claudecode:{self.context}:{key}:{self.serial}")
         self.messages.setdefault(key, result)
 
-    async def status(self, status):
+    async def status(self, status, *, answer=""):
         if status in {"completed", "failed"}:
             self.outcome = status
+            self.replied = answer.strip() not in {"", "NO_REPLY"}
         if self.direct:
             await self.send({"body": status, "com.agentteams.execution": {
                 "run_id": self.run, "status": status, "capabilities": ["stop", "steer", "steer_media"]}},
@@ -646,7 +648,11 @@ class MatrixTurn:
             for key, tool in list(self.tools.items()):
                 if tool["status"] in {"running", "pending"}:
                     await self.tool(key, tool["tool_name"], tool["arguments"], "failed", "Interrupted; any earlier effects require verification")
-        kind = 'cancelled' if self.stopped else 'quiet' if self.outcome == 'completed' else 'failed'
-        title = {'cancelled': '已停止', 'quiet': '已处理', 'failed': '执行失败'}[kind]
-        await self.block('ending', {'type': 'error', 'kind': kind, 'title': title}, title)
+        kind = 'cancelled' if self.stopped else self.outcome
+        if kind == 'completed' and not self.replied:
+            kind = 'quiet'
+        title = {'completed': '已完成', 'cancelled': '已停止', 'quiet': '已处理', 'failed': '执行失败'}[kind]
+        # receive() may have already published the specific failure reason.
+        if 'ending' not in self.messages:
+            await self.block('ending', {'type': 'end', 'kind': kind, 'title': title}, title)
         self.terminal_sent = True

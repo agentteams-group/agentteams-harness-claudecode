@@ -582,9 +582,10 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                 if completed:
                     if not persisted_task_receipt(message.session_id, completed):
                         raise RuntimeError("Task receipt is missing from the native session")
+                    answer = completed.get("displayText") or completed["fact"]
                     if interaction:
-                        await interaction.status("completed")
-                    return message.session_id, completed.get("displayText") or completed["fact"]
+                        await interaction.status("completed", answer=answer)
+                    return message.session_id, answer
                 if interaction and interaction.stopped:
                     raise TurnStopped(message.session_id)
                 if message.is_error or message.subtype != "success" or (not message.result and not task.get("leaderIntake")):
@@ -595,7 +596,7 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
                 if refreshed.is_file():
                     task["refresh"] = json.loads(refreshed.read_text())
                 if interaction:
-                    await interaction.status("completed")
+                    await interaction.status("completed", answer=message.result or "")
                 return message.session_id, message.result or ""
         raise RuntimeError("Claude Code exited without a result")
     except TurnStopped:
@@ -604,7 +605,7 @@ async def receive(client, interaction, watcher, span, refreshed, prompt, task):
         if interaction:
             title = str(error) if isinstance(error, UnverifiedToolEffect) else "Claude execution failed"
             await interaction.status("failed")
-            await interaction.block("ending", {"type": "error", "kind": "failed", "title": title}, title)
+            await interaction.block("ending", {"type": "end", "kind": "failed", "title": title}, title)
         raise
 
 
