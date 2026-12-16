@@ -114,6 +114,8 @@ def scan(client, record, transport, rooms, agents, ready, admitted, events, *, b
         except Exception as exc:
             # The row remains in the shared inbox. A failed admission or saved
             # reply must not make this scan drop work from other rooms.
+            if row["intent"] == "message":
+                matrix.message_recovery_failed(matrix_event_key(room, row["event_id"]))
             log.warning("Managed Matrix work pending in %s: %s", room, type(exc).__name__)
     return matrix, pending, assignments
 
