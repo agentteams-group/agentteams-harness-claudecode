@@ -402,12 +402,26 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
                 pass
 
 
+    async def test_visible_reply_has_one_completed_end(self):
+        await self.turn.status('completed', answer='已回复')
+        await self.turn.close('expired', terminal=True)
+        self.assertEqual(self.sent[-1][1]['org.agentteams.run']['blocks'],
+                         [{'type': 'end', 'kind': 'completed', 'title': '已完成'}])
+
+    async def test_failure_title_survives_terminal_cleanup(self):
+        await self.turn.status('failed')
+        await self.turn.block('ending', {'type': 'end', 'kind': 'failed', 'title': '未知工具结果'}, '未知工具结果')
+        await self.turn.close('expired', terminal=True)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][1]['org.agentteams.run']['blocks'][0]['title'], '未知工具结果')
+
     async def test_successful_quiet_task_and_failure_both_close_progress_once(self):
         await self.turn.status('completed')
         await self.turn.close('expired', terminal=True)
         endings = [content for _, content, _ in self.sent if content.get('org.agentteams.run', {}).get('blocks', [{}])[0].get('kind') == 'quiet']
         self.assertEqual(len(endings), 1)
         self.assertTrue(endings[0]['org.agentteams.progress_only'])
+        self.assertEqual(endings[0]['org.agentteams.run']['blocks'][0]['type'], 'end')
         await self.turn.close('expired', terminal=True)
         self.assertEqual(len(self.sent), 1)
         failed = MatrixTurn(self.matrix, self.record, self.event, self.data, self.save)
