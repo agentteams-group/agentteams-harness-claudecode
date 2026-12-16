@@ -23,6 +23,9 @@ class TaskPhases(unittest.TestCase):
         import team_tools
         cls.adapter = team_tools
 
+    def test_task_preparation_does_not_start_the_mcp_server(self):
+        self.assertNotIn("mcp.server", sys.modules)
+
     def setUp(self):
         self.rpc = self.enterContext(patch.object(self.adapter.task_native, "invoke"))
         self.recovery = self.enterContext(patch("task_recovery.Recovery")).return_value
