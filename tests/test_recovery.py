@@ -115,6 +115,7 @@ class WorkerRegression(unittest.TestCase):
         snapshot = {"state": {"rooms": {}, "pending": ["older", "healthy"]}}
         matrix = Mock()
         matrix.recovery.request.side_effect = [RecoveryUnavailable("retained row unavailable"), healthy]
+        matrix.read_batch.return_value = {}  # Legacy snapshot without batch support.
         matrix.pending.side_effect = lambda state, **opts: WorkerMatrix.pending(matrix, state, **opts)
         matrix.message_claim.return_value = {"recovery": "resume"}
         with patch("worker_sync.WorkerMatrix", return_value=matrix), \
