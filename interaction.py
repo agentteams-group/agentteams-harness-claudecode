@@ -589,6 +589,13 @@ class MatrixTurn:
                  "status": status}
         if fields or "arguments" not in block:
             block["arguments"] = progress_value(fields)
+        if name in {"Agent", "Task"} and (fields.get("subagent_type") or fields.get("description")):
+            title = fields.get("description") or fields.get("prompt")
+            parts = [fields.get("name") or fields.get("subagent_type"), title]
+            block["subagent_action"] = "spawn_agent"
+            block["subagent_target"] = progress_text(" · ".join(
+                value.strip().split("\n", 1)[0] for value in parts if isinstance(value, str) and value.strip()
+            ))[:160]
         block.setdefault("started_at", int(time.time() * 1000))
         if status in {"succeeded", "failed"}:
             block["finished_at"] = int(time.time() * 1000)

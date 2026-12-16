@@ -14,6 +14,17 @@ from interaction import MatrixTurn
 
 
 class InteractionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_subagent_progress_keeps_given_name_and_short_assignment(self):
+        await self.turn.tool("child", "Agent", {"name": "Reviewer", "subagent_type": "Explore",
+                             "description": "检查目录", "prompt": "更长的执行要求"}, "running")
+        await self.turn.tool("child", "Agent", {}, "succeeded")
+        original, edit = [sent[1] for sent in self.sent[-2:]]
+        before = original["org.agentteams.run"]["blocks"][0]
+        after = edit["m.new_content"]["org.agentteams.run"]["blocks"][0]
+        self.assertEqual(before["subagent_action"], "spawn_agent")
+        self.assertEqual(before["subagent_target"], "Reviewer · 检查目录")
+        self.assertEqual(after["subagent_target"], before["subagent_target"])
+
     def setUp(self):
         feedback = patch("runtime_feedback.generate_feedback", new=AsyncMock(return_value=""))
         self.feedback = feedback.start()
