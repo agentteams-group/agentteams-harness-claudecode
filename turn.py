@@ -443,6 +443,7 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                  **({"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"} if identity else {})},
         )
+        registration = None
         try:
             projection = project_remote if recovery and task.get("execution") and context.get("scratchDirectory") else None
             async with model_endpoint(provider, workspace_prompt) as base_url, observed_servers(servers, reserve_remote, returned_remote, projection) as observed:
@@ -453,14 +454,17 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                 with protected_cli(options, plugin, workspace, event_id=prompt_origin, agent=agent, interaction=interaction):
                     # Publish an admitted room run while the native CLI starts.
                     # The outer finally closes it even if SDK startup fails.
-                    early_room = (interaction and interaction.managed_message and not interaction.task_identity
-                                  and not interaction.promoted_control and not interaction.event.get("coordination_session")
-                                  and interaction.room != member.get("personalRoomId"))
-                    if early_room:
+                    ordinary = (interaction and interaction.managed_message and not interaction.task_identity
+                                and not interaction.promoted_control and not interaction.event.get("coordination_session"))
+                    if ordinary and interaction.room != member.get("personalRoomId"):
                         await interaction.start()
-                        await interaction.start_group()
+                        registration = asyncio.create_task(interaction.start_group())
+                    elif ordinary:
+                        registration = asyncio.create_task(interaction.start())
                     async with ClaudeSDKClient(options=options) as client:
-                        if interaction and not early_room:
+                        if registration:
+                            await registration
+                        elif interaction:
                             await interaction.start()
                         watcher = asyncio.create_task(interaction.watch(client)) if interaction else None
                         try:
@@ -473,6 +477,9 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                             if interaction:
                                 await interaction.close("cancelled" if interaction.stopped else "expired")
         finally:
+            # A group registration can still complete after SDK startup fails.
+            if registration:
+                await asyncio.gather(registration, return_exceptions=True)
             # Client teardown flushes the native tool_result before publishing
             # its cache descriptor, including when a later model request fails.
             remember_confirmed()
