@@ -45,7 +45,18 @@ class TurnInteractionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(TimeoutError, "Native API request timed out"):
             await self.drive(stream, watch)
 
-    async def drive(self, stream, watch, approval_mode=None, mcp_mode=None):
+    async def test_managed_room_starts_before_sdk_and_closes_on_startup_failure(self):
+        group = Mock()
+        with patch("group_matrix.GroupRun.start", return_value=group) as start:
+            async def fail():
+                start.assert_called_once()
+                raise RuntimeError("SDK startup failed")
+
+            with self.assertRaisesRegex(RuntimeError, "SDK startup failed"):
+                await self.drive(None, None, startup=fail)
+            group.close.assert_called_once_with("failed")
+
+    async def drive(self, stream, watch, approval_mode=None, mcp_mode=None, startup=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             record = {"member": {"role": "worker", "matrixUserId": "@cc:at"}, "desired": {}}
@@ -61,6 +72,9 @@ class TurnInteractionTests(unittest.IsolatedAsyncioTestCase):
             interaction.start = AsyncMock()
             client = Mock()
             client.__aenter__ = AsyncMock(return_value=client)
+            if startup:
+                interaction.managed_message = True
+                client.__aenter__.side_effect = startup
             client.__aexit__ = AsyncMock(return_value=False)
             client.query = AsyncMock()
             client.interrupt = AsyncMock()

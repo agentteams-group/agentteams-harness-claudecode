@@ -451,8 +451,16 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                 member = record["member"]
                 agent = os.getenv("AGENTTEAMS_WORKER_CR_NAME") or member.get("name") or os.getenv("AGENTTEAMS_WORKER_NAME", "")
                 with protected_cli(options, plugin, workspace, event_id=prompt_origin, agent=agent, interaction=interaction):
+                    # Publish an admitted room run while the native CLI starts.
+                    # The outer finally closes it even if SDK startup fails.
+                    early_room = (interaction and interaction.managed_message and not interaction.task_identity
+                                  and not interaction.promoted_control and not interaction.event.get("coordination_session")
+                                  and interaction.room != member.get("personalRoomId"))
+                    if early_room:
+                        await interaction.start()
+                        await interaction.start_group()
                     async with ClaudeSDKClient(options=options) as client:
-                        if interaction:
+                        if interaction and not early_room:
                             await interaction.start()
                         watcher = asyncio.create_task(interaction.watch(client)) if interaction else None
                         try:
