@@ -444,6 +444,20 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         await failed.close('expired', terminal=True)
         self.assertEqual(self.sent[-1][1]['org.agentteams.run']['blocks'][0]['kind'], 'failed')
 
+    async def test_task_assignment_mention_is_not_a_native_supplement(self):
+        self.record["team"].update(name="alpha", leaderName="leader")
+        self.record["team"]["members"][0]["name"] = "leader"
+        self.event["task_execution"] = {"task_id": "child", "team_id": "alpha"}
+        turn = MatrixTurn(self.matrix, self.record, self.event, self.data, self.save)
+        assignment = {"kind": "task_assigned", "task_id": "child"}
+        content = {"body": "@cc 请开始任务", "m.mentions": {"user_ids": ["@cc:at"]},
+                   "org.agentteams.coordination": {"channel_meta": {"teamharness_coordination": assignment}}}
+        with patch("worker_matrix_state.WorkerMatrix") as durable:
+            durable.return_value.message_claim.return_value = {"recovery": "resume"}
+            await turn.handle("!dm:at", self.raw(content, "@leader:at"), self.native)
+        durable.return_value.accept.assert_not_called()
+        self.native.query.assert_not_awaited()
+
     async def test_core_admitted_task_supplement_uses_existing_sdk_query(self):
         from unittest.mock import patch
         self.event['task_execution'] = {'task_id': 'child', 'team_id': 'alpha'}
