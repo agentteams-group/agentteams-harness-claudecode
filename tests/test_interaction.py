@@ -21,6 +21,11 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
         original, edit = [sent[1] for sent in self.sent[-2:]]
         before = original["org.agentteams.run"]["blocks"][0]
         after = edit["m.new_content"]["org.agentteams.run"]["blocks"][0]
+        self.assertEqual(before["subagents"][0]["name"], "Reviewer")
+        self.assertEqual(before["subagents"][0]["task"], "检查目录")
+        self.assertEqual(before["subagents"][0]["status"], "running")
+        self.assertEqual(after["subagents"][0]["status"], "completed")
+        self.assertEqual(after["subagents"][0]["id"], before["subagents"][0]["id"])
         self.assertEqual(before["subagent_action"], "spawn_agent")
         self.assertEqual(before["subagent_target"], "Reviewer · 检查目录")
         self.assertEqual(after["subagent_target"], before["subagent_target"])
