@@ -401,6 +401,9 @@ class MatrixTurn:
         eid, sender = raw.get("event_id"), raw.get("sender")
         from runtime_control import task_supplement
         content = raw.get("content") or {}
+        # The task inbox owns coordination events, including mentions from the leader.
+        if "org.agentteams.coordination" in content:
+            return
         supplement = task_supplement(self.record, {**(self.task_identity or {}), "room_id": self.room}, {
             "room_id": room, "event_id": eid, "sender": sender, "body": content.get("body"),
             "mentions": (content.get("m.mentions") or {}).get("user_ids", []),
