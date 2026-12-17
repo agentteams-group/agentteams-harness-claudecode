@@ -188,7 +188,7 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
         decision = any(task.get(key) for key in ("review", "planning", "completion"))
         tools = ["AskUserQuestion"] if decision else ["Read", "Glob", "Grep", "Skill", "AskUserQuestion"]
         if not decision:
-            tools.extend(["Write", "Edit", "Bash"])
+            tools.extend(["Write", "Edit", "Bash", "Agent"])
         context = task.get("context") or {}
         identity = message_identity or task.get("identity")
         recovery = Recovery(device_delivery=True) if identity and not message_identity else None
@@ -280,6 +280,8 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
                     on_effect()
                 if name == "Bash" and fields.get("run_in_background"):
                     raise ValueError("Background commands require an asynchronous terminal receipt adapter")
+                if name in {"Agent", "Task"} and fields.get("run_in_background"):
+                    raise ValueError("Child agents must return within the current turn")
                 if name in {"Read", "Write", "Edit", "Glob", "Grep"} and not file_allowed(
                         name, fields, workspace, (plugin / "skills").iterdir(), context):
                     raise ValueError("Outside the prepared input and output directories")
@@ -428,7 +430,7 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
             additional_dirs.append(data)
         options = ClaudeAgentOptions(
             model=model, cwd=str(workspace), resume=session, session_id=new_session_id, tools=tools,
-            allowed_tools=[name for name in tools if name != "AskUserQuestion"
+            allowed_tools=[name for name in tools if name not in {"AskUserQuestion", "Agent"}
                            and (name != "Bash" or os.getenv("AGENTTEAMS_YOLO") == "1")] + allowed_mcp,
             permission_mode="default", can_use_tool=permission, include_partial_messages=True,
             system_prompt={"type": "preset", "preset": "claude_code", "append": instructions, "snapshot": False},

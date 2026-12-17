@@ -66,6 +66,7 @@ class MatrixTurn:
         self.cursor = data.get("cursor")
         self.pending, self.messages, self.fragments = {}, {}, {}
         self.tools = {}
+        self.child_count = 0
         self.compaction_key = None
         self.supplement_id = None
         self.block_segments = {}
@@ -592,13 +593,20 @@ class MatrixTurn:
                  "status": status}
         if fields or "arguments" not in block:
             block["arguments"] = progress_value(fields)
-        if name in {"Agent", "Task"} and (fields.get("subagent_type") or fields.get("description")):
+        if name in {"Agent", "Task"} and "subagents" not in block and (fields.get("subagent_type") or fields.get("description") or fields.get("prompt")):
             title = fields.get("description") or fields.get("prompt")
             parts = [fields.get("name") or fields.get("subagent_type"), title]
             block["subagent_action"] = "spawn_agent"
             block["subagent_target"] = progress_text(" · ".join(
                 value.strip().split("\n", 1)[0] for value in parts if isinstance(value, str) and value.strip()
             ))[:160]
+            self.child_count += 1
+            child_name = parts[0] if isinstance(parts[0], str) and parts[0].strip() else f"子智能体 {self.child_count}"
+            block["subagents"] = [{"id": f"child-{self.child_count}", "name": progress_text(child_name.strip())[:48],
+                                    "task": progress_text(title.strip().split("\n", 1)[0])[:120] if isinstance(title, str) else ""}]
+        if "subagents" in block:
+            state = "failed" if status == "failed" else "completed" if status == "succeeded" and not block["arguments"].get("run_in_background") else "running"
+            block["subagents"] = [{**block["subagents"][0], "status": state}]
         block.setdefault("started_at", int(time.time() * 1000))
         if status in {"succeeded", "failed"}:
             block["finished_at"] = int(time.time() * 1000)

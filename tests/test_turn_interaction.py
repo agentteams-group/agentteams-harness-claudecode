@@ -148,6 +148,22 @@ class TurnInteractionTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
         await self.drive(stream, watch, approval_mode='allow', mcp_mode='ask')
 
+    async def test_foreground_agent_uses_policy_and_background_delegation_is_refused(self):
+        async def stream(options, client, interaction):
+            yield SystemMessage(subtype="init", data={"session_id": "native-session"})
+            self.assertIn("Agent", options.tools)
+            self.assertNotIn("Agent", options.allowed_tools)
+            guard = options.hooks["PreToolUse"][0].hooks[0]
+            result_data = await guard({"tool_name": "Agent", "tool_input": {
+                "name": "Scout", "description": "inspect files", "run_in_background": True}}, "child", {})
+            self.assertEqual(result_data["hookSpecificOutput"]["permissionDecision"], "deny")
+            yield result()
+
+        async def watch(native, interaction):
+            await asyncio.Event().wait()
+
+        await self.drive(stream, watch, approval_mode="ask")
+
     async def test_native_question_callback_waits_for_verified_matrix_answer(self):
         async def stream(options, client, interaction):
             yield SystemMessage(subtype="init", data={"session_id": "native-session"})
