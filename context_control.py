@@ -65,7 +65,7 @@ def start_context(state, role_of, message_workspace):
         return None
 
     def read(room):
-        from assistant_topics import room_key
+        from claude_assistant_topics import room_key
         if not state.context_member or room_key(room) in state.data.get("purged_topics", {}):
             return None, {}
         record, _, _ = state.context_member
@@ -104,7 +104,7 @@ def start_context(state, role_of, message_workspace):
     state.context_control = RoomContextControl(read, compact)
     def request(room, action):
         if action == "purge":
-            from assistant_topics import purge
+            from claude_assistant_topics import purge
             from bridge import mc
             return {"purged": purge(state, room, message_workspace, project_key_for_directory, mc)}
         return state.context_control.request(room, action)

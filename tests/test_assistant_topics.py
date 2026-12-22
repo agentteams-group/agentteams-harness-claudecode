@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from assistant_topics import private_admission, purge, room_key
+from claude_assistant_topics import private_admission, purge, room_key
 
 
 class TopicTests(unittest.TestCase):

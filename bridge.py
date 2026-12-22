@@ -1,7 +1,7 @@
 """Managed Claude Code member. Keep Matrix delivery separate from inference."""
 import asyncio
 from contextlib import nullcontext
-from assistant_topics import private_admission, room_key
+from claude_assistant_topics import private_admission, room_key
 from context_control import session_scope, start_context
 import hashlib
 import threading
