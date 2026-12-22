@@ -65,7 +65,8 @@ def start_context(state, role_of, message_workspace):
         return None
 
     def read(room):
-        if not state.context_member:
+        from assistant_topics import room_key
+        if not state.context_member or room_key(room) in state.data.get("purged_topics", {}):
             return None, {}
         record, _, _ = state.context_member
         scope = session_scope(record, role_of(record), room)
@@ -101,8 +102,15 @@ def start_context(state, role_of, message_workspace):
 
     state.context_member = None
     state.context_control = RoomContextControl(read, compact)
+    def request(room, action):
+        if action == "purge":
+            from assistant_topics import purge
+            from bridge import mc
+            return {"purged": purge(state, room, message_workspace, project_key_for_directory, mc)}
+        return state.context_control.request(room, action)
+
     handler = context_handler(Handler, lambda: state.context_member[1]["accessToken"] if state.context_member else "",
-                              state.context_control.request)
+                              request, allow_topic_purge=True)
     server = ThreadingHTTPServer(("0.0.0.0", int(os.getenv("AGENTTEAMS_CONSOLE_PORT", "8088"))), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

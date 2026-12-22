@@ -1,6 +1,7 @@
 """Managed Claude Code member. Keep Matrix delivery separate from inference."""
 import asyncio
 from contextlib import nullcontext
+from assistant_topics import private_admission, room_key
 from context_control import session_scope, start_context
 import hashlib
 import threading
@@ -250,6 +251,8 @@ def creation_hint(task):
 def execute(state, client, record, provider, event, agents, *, matrix=None, claim=None):
     control = getattr(state, "context_control", None)
     with control.turn(event["room_id"]) if control and not event.get("coordination_session") else nullcontext():
+        if room_key(event["room_id"]) in state.data.get("purged_topics", {}):
+            return
         while execute_input(state, client, record, provider, event, agents, matrix, claim):
             pass  # The Controller supplied a newer verified input frontier.
 
@@ -268,7 +271,7 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
     packet = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination") or {}
     phase = packet.get("kind") in {"handoff", "task_submitted", "main_task_ready"}
     if slot is None:
-        slot = events[eid] = {"stage": "prepare", "room_workspace": bool(claim)}
+        slot = events[eid] = {"stage": "prepare", "room_workspace": bool(claim or event.get("_private_owner")), "room_id": room}
     resuming = bool(claim and not phase and (slot.get("stage") == "inference"
         or ((claim.get("execution") or {}).get("checkpoint") or {}).get("completed_steps")))
     if resuming:
@@ -314,6 +317,11 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         if task.get("context"):
             facts["context"] = native({"operation": "model_context", "context": task["context"]})
         hints = [*delivery.get("facts", []), json.dumps(facts, ensure_ascii=False) if facts else "", creation_hint(task)]
+        if (role_of(record) == "manager" and not packet and
+                (event.get("_private_owner") == event["sender"] or room == record["member"].get("personalRoomId"))):
+            hints.append("You are in a verified private Manager conversation with " + event["sender"] +
+                         ". Use gateway-management here for secure input with this Matrix recipient. "
+                         "The Controller checks admin/L1 permission. Do not redirect to another DM.")
         prompt = "\n".join([*(hint for hint in hints if hint), body])
         if event.get("_leader_intake"):
             from leader_room_input import triage_prompt
@@ -486,9 +494,10 @@ def poll(state, ready, running=None):
             asyncio.run(MatrixTurn(client, record, event, state.data, state.save).flush_receipts())
         except (OSError, ValueError, RuntimeError) as error:
             trace("matrix.receipt.deferred", error=type(error).__name__)
+    route = private_admission(client, record, state.data, admitted)
     worker = role_of(record) != "manager" and bool(os.getenv("AGENTTEAMS_CONTROLLER_URL"))
     if worker:
-        scan_args = (client, record, transport, rooms, agents, ready, admitted, state.data["events"])
+        scan_args = (client, record, transport, rooms, agents, ready, route, state.data["events"])
         options = {"busy_rooms": running} if running else {}
         if state.data.get("steers"):
             options["steers"] = state.data["steers"]
@@ -544,7 +553,7 @@ def poll(state, ready, running=None):
             eid = raw.get("event_id")
             if state.data["events"].get(eid, {}).get("delivered") or eid in state.data.get("steers", {}):
                 continue
-            event = admitted(raw, room, rooms, member, agents, transport, record["desired"].get("channelPolicy") or {})
+            event = route(raw, room, rooms, member, agents, transport, record["desired"].get("channelPolicy") or {})
             if event and not event.get("control"):
                 inputs.append(event)
         for event in manager_inputs(inputs) if role_of(record) == "manager" else inputs:
