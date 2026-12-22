@@ -317,7 +317,7 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         if task.get("context"):
             facts["context"] = native({"operation": "model_context", "context": task["context"]})
         hints = [*delivery.get("facts", []), json.dumps(facts, ensure_ascii=False) if facts else "", creation_hint(task)]
-        if (role_of(record) == "manager" and not packet and
+        if (role_of(record) == "manager" and not packet and event.get("sender") and
                 (event.get("_private_owner") == event["sender"] or room == record["member"].get("personalRoomId"))):
             hints.append("You are in a verified private Manager conversation with " + event["sender"] +
                          ". Use gateway-management here for secure input with this Matrix recipient. "
