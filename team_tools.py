@@ -47,7 +47,7 @@ def prepare(event, role):
             **({"matrix_input_sources": event["frames"]} if event.get("frames") else {})}})
     if not packet and os.getenv("AGENTTEAMS_CONTROLLER_URL"):
         context.update(task_native.invoke({"operation": "room_context", "room": event["room_id"]}))
-    if os.getenv("AGENTTEAMS_CONTROLLER_URL") and (role == "manager" or context.get("planning") or event.get("_leader_intake")):
+    if os.getenv("AGENTTEAMS_CONTROLLER_URL") and (role == "manager" or context.get("planning") or (packet or {}).get("kind") == "task_persist" or event.get("_leader_intake")):
         context["roster"] = task_native.invoke({"operation": "roster", "role": role,
             "team": os.environ.get("AGENTTEAMS_TEAM_NAME") if role == "leader" else None})
     if event.get("_leader_intake"):

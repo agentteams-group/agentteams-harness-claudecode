@@ -50,6 +50,15 @@ class TaskPhases(unittest.TestCase):
         self.assertNotIn("execution", context)
         self.recovery.claim.assert_not_called()
 
+    def test_persist_inspects_existing_task_without_claiming_a_phase(self):
+        with patch.dict(os.environ, AGENTTEAMS_CONTROLLER_URL="http://fixture"):
+            self.rpc.side_effect = [{"fact": "check"}, {"members": []}]
+            context = self.prepare("task_persist", "leader")
+        self.assertEqual(context["sources"], [])
+        self.assertEqual([call.args[0]["operation"] for call in self.rpc.call_args_list],
+                         ["prepare_event", "roster"])
+        self.recovery.claim.assert_not_called()
+
     def test_leader_phases_require_admission(self):
         for kind in ("handoff", "task_submitted", "main_task_ready"):
             with self.subTest(kind=kind):
