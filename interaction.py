@@ -141,7 +141,7 @@ class MatrixTurn:
 
     async def start(self):
         await self.retire_previous()
-        if self.room == self.record["member"].get("personalRoomId") and self.event.get("sender") in self.humans:
+        if (self.room == self.record["member"].get("personalRoomId") or self.event.get("_private_owner")) and self.event.get("sender") in self.humans:
             members = await asyncio.to_thread(self.matrix.request, "GET",
                 "/_matrix/client/v3/rooms/" + quote(self.room, safe="") + "/joined_members")
             self.direct = set(members.get("joined", {})) == {self.own, self.event["sender"]}
