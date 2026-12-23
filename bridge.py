@@ -386,11 +386,11 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         receipt = task.get("_completed")
         if receipt and phase and packet["kind"] in {"handoff", "task_submitted"} and not receipt.get("displayText"):
             slot["silent_receipt"] = receipt["receiptId"]
-        if event.get("_leader_intake"):
+        if event.get("_leader_intake") or packet.get("kind") == "task_persist":
             from leader_room_input import leader_result
             answer = leader_result(answer)
         slot["answer"] = answer
-        if not output_directory:
+        if not output_directory and packet.get("kind") != "task_persist":
             slot["output_transactions"] = changed_outbox_transactions(workspace, before, room, eid)
             slot["outputs"] = list(slot["output_transactions"])
         if delivery.get("acknowledgements"):
@@ -415,11 +415,12 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         slot.update(stage="completed", delivered=True)
         state.save()
         return
-    if event.get("_leader_intake") and "answer" in slot:
+    if (event.get("_leader_intake") or packet.get("kind") == "task_persist") and "answer" in slot:
         from leader_room_input import quiet_leader_result
         if quiet_leader_result(slot["answer"] or ""):
-            matrix.message_save_reply(claim["identity"], "NO_REPLY")
-            matrix.message_complete(claim["identity"])
+            if claim:
+                matrix.message_save_reply(claim["identity"], "NO_REPLY")
+                matrix.message_complete(claim["identity"])
             slot.update(stage="completed", delivered=True)
             state.save()
             return
@@ -433,7 +434,7 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         state.save()
         return
     if claim is None:
-        reply_id = client.send_text(room, answer, eid, "claude-code:" + eid, reply_mention_user_ids(
+        reply_id = client.send_text(room, answer, "" if packet.get("kind") == "task_persist" else eid, "claude-code:" + eid, reply_mention_user_ids(
             event, answer, agents, record["member"]["matrixUserId"]), progress_only=False, run_id=eid)
         if not reply_id.startswith("$"):
             raise RuntimeError("Matrix did not acknowledge the saved reply")
