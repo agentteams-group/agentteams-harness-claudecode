@@ -94,7 +94,7 @@ class MatrixTurn:
         self.group_stop = None
         self.group_inputs = {}
         self.group_confirmed = []
-        self.scheduled_digest = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest"
+        self.scheduled_digest = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") in {"assistant_digest", "task_persist"}
         self.hidden = event.get("_leader_intake") is True or self.scheduled_digest
         channel = record.get("desired", {}).get("channels", {}).get("matrix", {})
         self.tools_visible = not channel.get("filter_tool_messages", record.get("matrix", {}).get("transport", {}).get("filter_tool_messages", False))

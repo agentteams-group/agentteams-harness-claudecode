@@ -87,6 +87,13 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
                     for block in content.get("org.agentteams.run", {}).get("blocks", [])
                     if block["type"] == "confirmation")
 
+    async def test_persist_does_not_emit_tool_progress_or_a_terminal_card(self):
+        event = {**self.event, "_task_protocol_meta": {"teamharness_coordination": {"kind": "task_persist"}}}
+        turn = MatrixTurn(self.matrix, self.record, event, self.data, self.save)
+        await turn.tool("id", "task", {}, "running")
+        await turn.close("completed", terminal=True)
+        self.assertEqual(self.sent, [])
+
     async def test_scheduled_assistant_turn_has_no_progress_or_terminal_card(self):
         event = {**self.event, "_task_protocol_meta": {"teamharness_coordination": {"kind": "assistant_digest"}}}
         turn = MatrixTurn(self.matrix, self.record, event, self.data, self.save)

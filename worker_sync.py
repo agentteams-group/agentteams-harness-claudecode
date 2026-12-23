@@ -131,7 +131,7 @@ def deliver_message(client, matrix, claim, event, own, answer):
         if not any(status.get(k) is True for k in ("settled", "retry_queued", "reused", "replaced", "failed")):
             raise RecoveryUnavailable("Task closure has no confirmed disposition")
         return matrix.message_complete(identity)
-    if event.get("_leader_intake") and quiet_leader_result(answer):
+    if (event.get("_leader_intake") or packet.get("kind") == "task_persist") and quiet_leader_result(answer):
         return matrix.message_complete(identity)
 
     def bind(checkpoint):
@@ -139,5 +139,7 @@ def deliver_message(client, matrix, claim, event, own, answer):
         confirm_bound(saved["execution"], identity, "claudecode", checkpoint)
 
     reply = publish_raw_saved(client, event["room_id"], answer, claim["execution"]["checkpoint"],
-                              own, bind, content={"org.agentteams.run_id": event["event_id"], "m.relates_to": {"m.in_reply_to": {"event_id": event["event_id"]}}})
+                              own, bind, content={"org.agentteams.run_id": event["event_id"],
+                                  **({} if packet.get("kind") == "task_persist" else
+                                     {"m.relates_to": {"m.in_reply_to": {"event_id": event["event_id"]}}})})
     return matrix.message_delivered(identity, reply)
