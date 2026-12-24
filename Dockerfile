@@ -8,7 +8,8 @@ RUN if [ -n "$APT_MIRROR" ]; then sed -i "s|http://deb.debian.org|https://$APT_M
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /tmp/requirements.txt
 ARG PIP_INDEX_URL=https://pypi.org/simple
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    PIP_RESUME_RETRIES=5 python -m pip install --timeout 120 --retries 5 -r /tmp/requirements.txt
 COPY --from=controller /usr/local/bin/agt /usr/local/bin/agt
 RUN agt task begin --help && agt task submit --help
 COPY --from=controller /usr/local/bin/mc /usr/local/bin/mc.bin

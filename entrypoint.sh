@@ -9,6 +9,11 @@ source /opt/agentteams/scripts/lib/agentteams-env.sh
 export PYTHONPATH="${PYTHONPATH#/opt/agentteams/scripts/lib/telemetry:}"
 
 worker=${AGENTTEAMS_WORKER_NAME:?}
+# The signed native turn runs under a separate uid that cannot traverse /root.
+if [[ -n "${AGENTTEAMS_CLAUDE_PROMPT_ORIGIN_SIGNER:-}" ]]; then
+    export HOME="${AGENTTEAMS_WORKER_HOME:-/home/agentteams}"
+    export MC_CONFIG_DIR="${MC_CONFIG_DIR:-${HOME}/.mc}"
+fi
 export TEAMHARNESS_RUNTIME_CONFIG="${AGENTTEAMS_WORKER_HOME:-${HOME}}/runtime/runtime.yaml"
 member_dir=$(dirname "$(dirname "${TEAMHARNESS_RUNTIME_CONFIG}")")
 export TEAMHARNESS_WORKSPACE="${member_dir}/workspace"
