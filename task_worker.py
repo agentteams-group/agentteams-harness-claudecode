@@ -233,6 +233,7 @@ def recover_work(state, client, record, provider, assignments, *, recovery=None,
                  "sender": source.get("sender") or admin or record["member"]["matrixUserId"],
                  "coordination_session": task_id, "run_id": context["runId"], "task_execution": identity}
         interaction = MatrixTurn(client, record, event, state.data, state.save, workspace=directory)
+        interaction.task_output = directory
         def current():
             saved = recovery.current(task_id, team)
             actual = saved.get("execution") or {} if saved else {}

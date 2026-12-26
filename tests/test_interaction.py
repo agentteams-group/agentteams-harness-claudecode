@@ -14,6 +14,16 @@ from interaction import MatrixTurn
 
 
 class InteractionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shell_receipt(self):
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self.turn.task_output = root
+            await self.turn.tool("shell", "Bash", {"command": "touch other"}, "running")
+            Path(root, "actual").touch()
+            await self.turn.tool("shell", "Bash", {}, "succeeded")
+            self.assertEqual(self.turn.tools["shell"]["file_activity"]["path"], "actual")
+
     async def test_file_activity_keeps_native_target(self):
         await self.turn.tool("file", "Write", {"file_path": "a.txt", "content": "hello"}, "running")
         await self.turn.tool("file", "Write", {}, "succeeded")

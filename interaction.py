@@ -607,6 +607,8 @@ class MatrixTurn:
                 block["file_activity"] = activity
         if status in {"succeeded", "failed"} and block.get("file_activity"):
             block["arguments"] = {"file_path": block["file_activity"]["path"]}
+        if name in {"Bash", "Write", "Edit", "MultiEdit"} and hasattr(self.files, "observe"):
+            self.files.observe(block, getattr(self, "task_output", None), command=name == "Bash")
         if name in {"Agent", "Task"} and "subagents" not in block and (fields.get("subagent_type") or fields.get("description") or fields.get("prompt")):
             title = fields.get("description") or fields.get("prompt")
             parts = [fields.get("name") or fields.get("subagent_type"), title]

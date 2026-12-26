@@ -13,7 +13,7 @@ The default `AGENTTEAMS_CLAUDE_UPSTREAM_API=anthropic` uses the saved gateway's 
 Check out AgentTeams beside this repository. Use the Core revision below for the shared libraries, role assets and `agt`. Build the Controller image from the same Core revision and set `CONTROLLER_IMAGE` to its image reference.
 
 ```sh
-git -C ../AgentTeams checkout 4221a448b80cf1e56df775f0aa88c9029a28c8de
+git -C ../AgentTeams checkout 94392a5b391e443c4b9957a1abad944f97a500f7
 git -C ../AgentTeams submodule update --init deepseek-harness
 docker buildx build --load --build-context agentteams=../AgentTeams \
   --build-arg AGENTTEAMS_CONTROLLER_IMAGE="$CONTROLLER_IMAGE" \
