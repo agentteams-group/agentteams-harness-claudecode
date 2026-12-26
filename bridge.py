@@ -9,11 +9,13 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import tempfile
 import subprocess
 import sys
 import time
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 
 import yaml
 from bridge_state import atomic_write
@@ -237,6 +239,24 @@ def message_workspace(root, room, slot):
     return root
 
 
+def reporting_context(event, agents):
+    """Resolve the current Matrix sender independently of body text and session history."""
+    room, sender = event.get("room_id") or "", event.get("sender") or ""
+    if not room.startswith("!") or not sender.startswith("@") or sender in agents:
+        return ""
+    from task_coordination import controller_json
+    try:
+        data = controller_json("chat/timezone?" + urlencode({"room": room, "sender": sender}))
+        zone = data.get("effectiveTimezone") if isinstance(data, dict) else None
+        if isinstance(zone, str) and re.fullmatch(r"[A-Za-z0-9_+./-]{1,128}", zone):
+            return (f"Current sender's verified reporting timezone for this turn: {zone}. "
+                    "Use this fresh lookup unless explicitly asked for another zone. "
+                    "Include the zone when reporting a time.")
+    except (KeyError, OSError, ValueError):
+        pass
+    return "Sender timezone lookup failed. Label times UTC unless an explicit zone was requested."
+
+
 def creation_hint(task):
     sources = task.get("sources")
     if not sources or task.get("role") not in {"leader", "manager", "team_leader"}:
@@ -317,6 +337,8 @@ def execute_input(state, client, record, provider, event, agents, matrix, claim)
         if task.get("context"):
             facts["context"] = native({"operation": "model_context", "context": task["context"]})
         hints = [*delivery.get("facts", []), json.dumps(facts, ensure_ascii=False) if facts else "", creation_hint(task)]
+        if not packet and slot.get("stage") != "refresh" and event.get("sender") != task["actor"]:
+            hints.append(reporting_context(event, agents))
         if (role_of(record) == "manager" and not packet and event.get("sender") and
                 (event.get("_private_owner") == event["sender"] or room == record["member"].get("personalRoomId"))):
             hints.append("You are in a verified private Manager conversation with " + event["sender"] +
