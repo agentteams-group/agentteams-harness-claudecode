@@ -14,6 +14,12 @@ from interaction import MatrixTurn
 
 
 class InteractionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_file_activity_keeps_native_target(self):
+        await self.turn.tool("file", "Write", {"file_path": "a.txt", "content": "hello"}, "running")
+        await self.turn.tool("file", "Write", {}, "succeeded")
+        self.assertEqual(self.turn.tools["file"]["file_activity"], {"path": "a.txt"})
+        self.assertEqual(self.turn.tools["file"]["arguments"], {"file_path": "a.txt"})
+
     async def test_subagent_progress_keeps_given_name_and_short_assignment(self):
         await self.turn.tool("child", "Agent", {"name": "Reviewer", "subagent_type": "Explore",
                              "description": "检查目录", "prompt": "更长的执行要求"}, "running")
