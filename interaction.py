@@ -14,6 +14,11 @@ from urllib.parse import quote
 from runtime_observability import redact
 from run_progress import progress_text, progress_value
 
+try:
+    from run_file_activity import FileActivity
+except ImportError:  # Older Core build contexts
+    FileActivity = None
+
 logger = logging.getLogger(__name__)
 
 
@@ -66,6 +71,7 @@ class MatrixTurn:
         self.cursor = data.get("cursor")
         self.pending, self.messages, self.fragments = {}, {}, {}
         self.tools = {}
+        self.files = FileActivity() if FileActivity else None
         self.child_count = 0
         self.compaction_key = None
         self.supplement_id = None
@@ -127,6 +133,8 @@ class MatrixTurn:
         if original:
             content = {**content, "m.new_content": {"msgtype": "m.notice", "org.agentteams.progress_only": True, **content},
                        "m.relates_to": {"rel_type": "m.replace", "event_id": original}}
+            if block.get("file_activity"):
+                content.pop("org.agentteams.run", None)
         result = await self.send(content, f"claudecode:{self.context}:{key}:{self.serial}")
         self.messages.setdefault(key, result)
 
@@ -593,6 +601,14 @@ class MatrixTurn:
                  "status": status}
         if fields or "arguments" not in block:
             block["arguments"] = progress_value(fields)
+        if self.files and name in {"Write", "Edit", "MultiEdit"} and status == "running" and isinstance(fields, dict) and not block.get("file_activity"):
+            activity = await asyncio.to_thread(self.files.snapshot, fields.get("file_path"), self.workspace)
+            if activity:
+                block["file_activity"] = activity
+        if status in {"succeeded", "failed"} and block.get("file_activity"):
+            block["arguments"] = {"file_path": block["file_activity"]["path"]}
+        if name in {"Bash", "Write", "Edit", "MultiEdit"} and hasattr(self.files, "observe"):
+            self.files.observe(block, getattr(self, "task_output", None), command=name == "Bash")
         if name in {"Agent", "Task"} and "subagents" not in block and (fields.get("subagent_type") or fields.get("description") or fields.get("prompt")):
             title = fields.get("description") or fields.get("prompt")
             parts = [fields.get("name") or fields.get("subagent_type"), title]
