@@ -14,8 +14,21 @@ import unittest
 from unittest.mock import Mock, patch
 
 from test_member import ROOT, Wire
-from turn import run_turn, UnverifiedToolEffect
+from turn import run_turn, UnverifiedToolEffect, wait_for_tool_receipt
 from task_recovery import RecoveryConflict, RecoveryUnavailable
+
+class PendingReceiptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_waiter_timeout_keeps_operation_pending_until_late_receipt(self):
+        settled = asyncio.Event()
+        with self.assertRaisesRegex(ValueError, "requires verification"):
+            await wait_for_tool_receipt(settled, timeout=0)
+        self.assertFalse(settled.is_set())
+        waiter = asyncio.create_task(wait_for_tool_receipt(settled))
+        await asyncio.sleep(0)
+        self.assertFalse(waiter.done())
+        settled.set()
+        await asyncio.wait_for(waiter, 1)
+
 
 FILE_BYTES = b"x" * 453315
 FILE_DATA = b64encode(FILE_BYTES).decode("ascii")
