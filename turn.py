@@ -38,6 +38,18 @@ from mcp_local_files import compact_result
 from protected_cli import protected_cli
 
 
+async def wait_for_tool_receipt(settled, timeout=45):
+    """Bound a queued hook, leaving the original operation and its owner intact."""
+    if settled.is_set():
+        return
+    try:
+        with anyio.fail_after(timeout):
+            while not settled.is_set():
+                await settled.wait()
+    except TimeoutError as error:
+        raise ValueError("Previous tool still requires verification") from error
+
+
 class UnverifiedToolEffect(RuntimeError):
     """The Task journal needs evidence before the model can continue."""
 
@@ -271,8 +283,7 @@ async def run_turn(record, provider, workspace, prompt, session, task, bundle, *
             try:
                 # Parallel SDK hooks may arrive while this turn owns a tool.
                 # Wait for its receipt before checking durable admission again.
-                while not tool_settled.is_set():
-                    await tool_settled.wait()
+                await wait_for_tool_receipt(tool_settled)
                 remember_confirmed()
                 if interaction and interaction.stopped:
                     raise ValueError("This execution has stopped")
