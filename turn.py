@@ -69,7 +69,15 @@ def prepare_assets(record, bundle, plugin):
     prompts = list(paths["manager"].values()) if role == "manager" else [
         paths["team"], paths["agent"]["remoteMember" if role == "remote-member" else role]]
     context = [(bundle / path).read_text() for path in prompts]
-    context.append((bundle / "skills/team/task-management/SKILL.md").read_text())
+    task_skill = (bundle / "skills/team/task-management/SKILL.md").read_text()
+    worker = role in {"worker", "remote-member"}
+    if worker:
+        common = str(bundle / "mcp/common")
+        if common not in sys.path:
+            sys.path.insert(0, common)
+        from task_cli import worker_instructions
+        task_skill = worker_instructions(task_skill)
+    context.append(task_skill)
     context.append(json.dumps({key: record.get(key) for key in ("member", "team")}, ensure_ascii=False))
     if record["desired"].get("promptSource") != "workspace-v1":
         context.extend((record["desired"].get("inlineConfig") or {}).values())
@@ -78,6 +86,14 @@ def prepare_assets(record, bundle, plugin):
     for section in manifest["skills"].values():
         for entry in section:
             if role in entry["roles"]:
+                if worker and entry["id"] == "task-management":
+                    # Keep the native Skill viewer aligned with the injected instructions.
+                    destination = skills / entry["id"]
+                    destination.mkdir()
+                    (destination / "SKILL.md").write_text(
+                        "---\nname: teamharness-task-management\ndescription: Execute your assigned Task and read its artifacts.\n---\n\n"
+                        + task_skill + "\n")
+                    continue
                 (skills / entry["id"]).symlink_to((bundle / entry["path"]).resolve())
     warnings = []
     # The skill plugin is rebuilt for this turn, so removing an assignment
