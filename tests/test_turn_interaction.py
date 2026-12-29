@@ -13,7 +13,21 @@ sys.path[:0] = [str(HARNESS), str(ROOT / "shared/lib"), str(ROOT / "deepseek-har
 from claude_agent_sdk import ResultMessage, SystemMessage
 from claude_agent_sdk.types import ToolPermissionContext
 from interaction import MatrixTurn, TurnStopped
-from turn import run_turn
+from turn import prepare_assets, run_turn
+
+
+class TaskInstructionsTests(unittest.TestCase):
+    def test_worker_instructions_match_native_skill_viewer(self):
+        for role in ("worker", "standalone", "remote-member", "remote", "team_leader", "manager"):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
+                plugin = Path(directory)
+                prompt = prepare_assets({"member": {"role": role}, "desired": {}}, ROOT / "plugins/teamharness", plugin)
+                skill = (plugin / "skills/task-management/SKILL.md").read_text()
+                for text in (prompt, skill):
+                    self.assertIn("## Execute as Worker", text)
+                    self.assertIn("## Read artifacts", text)
+                    for heading in ("## Manager intake", "## Plan as Leader", "## Review as Leader", "## Complete as Leader"):
+                        self.assertEqual(heading in text, role in {"manager", "team_leader"})
 
 
 def result(text="done", **extra):
